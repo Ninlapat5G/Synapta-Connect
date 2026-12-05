@@ -1,0 +1,50 @@
+name: Windows platform
+
+on:
+  push:
+    branches: [platform/windows]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Update the Rust toolchain
+        run: |
+          rustup update stable
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+      - name: Build the Windows Agent, Desktop panel, Setup and Portable
+        shell: powershell
+        run: ./scripts/build-release.ps1 -Component Backend
+      - name: Test Agent and pairing
+        run: cargo test --locked --manifest-path backend/Cargo.toml
+      - name: Exercise a clean service install and Setup upgrade
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $prior = Join-Path $env:RUNNER_TEMP 'synapta-connect-0319'
+          gh release download v0.3.19 --dir $prior --pattern SynaptaConnectSetup-v0.3.19.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to download the prior Setup' }
+          $setup = Get-ChildItem -Path dist/release/backend/v*/SynaptaConnectSetup-*.exe | Select-Object -First 1
+          ./installer/windows/smoke-service.ps1 -Previous (Join-Path $prior 'SynaptaConnectSetup-v0.3.19.exe') -Candidate $setup.FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synapta-connect-windows-x64
+          path: dist/release/backend/
+          if-no-files-found: error

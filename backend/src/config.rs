@@ -46,6 +46,16 @@ pub enum Mode {
     Portable,
 }
 
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Console => "console",
+            Self::Service => "service",
+            Self::Portable => "portable",
+        }
+    }
+}
+
 pub const PORTABLE_DISCOVERY_PORT: u16 = 52403;
 
 #[derive(Clone, Debug)]
