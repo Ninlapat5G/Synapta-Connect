@@ -50,6 +50,24 @@ panel **ไม่เปิดเอง** — ผู้ใช้สั่ง `syn
 ```
 `helper_connected=false` ขณะ `enabled=true` = ผู้ใช้ยังไม่ล็อกอิน/ helper ไม่ทำงาน → การจับภาพ/ส่ง input จะตอบ error `-32004` (ดู §4)
 
+### QR สำหรับจับคู่
+
+เปิดรับการจับคู่ในหน้า **จับคู่อุปกรณ์** แล้วเลือก IP ของ LAN หรือ VPN ที่เครื่อง SynaptaCode เข้าถึงได้ เปิดหน้า **เพิ่มอุปกรณ์** ใน SynaptaCode แล้วสแกน QR และยืนยัน การกรอกรหัส 8 หลักยังใช้ได้ในหน้าเดิม Windows Portable แสดง QR กับรหัส 8 หลักหลังเปิดโปรแกรมและออกใหม่เมื่อรหัสหมดอายุ
+
+`POST /api/v1/local/pairing/qr` ใช้สิทธิ์จัดการเดียวกับ `pairing/open` ส่ง `{"address":"192.0.2.10"}` โดยเลือก IPv4 ของอะแดปเตอร์ที่กำลังทำงาน ผลคือ `{"png":"<base64>","otp":"01234567","expires_at":1796600000,"port":52401}` พร้อม `Cache-Control: no-store` หาก IP ใช้งานไม่ได้จะได้ `400 invalid_pairing_address` หากปิดหรือหมดอายุจะได้ `409 pairing_closed` และหากอยู่ในช่วงถูกล็อกจะได้ `409 pairing_locked`
+
+QR ทั้งสองโหมดใช้ข้อความ UTF-8 JSON ตามตัวอย่างสมมตินี้
+
+```json
+{"type":"synapta-connect-pair","v":1,"address":"192.0.2.10","port":52401,"otp":"01234567","fingerprint":"SHA256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at":1796600000}
+```
+
+- `address` เป็น IPv4 เดียว `port` เป็นพอร์ต TCP ที่ Agent กำลังฟัง รวมถึงพอร์ตที่เลือกอัตโนมัติของ Portable
+- `fingerprint` คือ SHA-256 แบบเลขฐานสิบหกตัวพิมพ์เล็กของ Ed25519 public key ดิบ ตรวจจากใบรับรอง TLS ก่อนเริ่ม SPAKE2 และใช้ mTLS หลังจับคู่สำเร็จ
+- `otp` เป็นสตริงเลข 8 หลักและ `expires_at` เป็น Unix seconds QR ใช้สิทธิ์และอายุเดียวกับ OTP การออกใหม่ ปิดรับการจับคู่ หรือจับคู่สำเร็จทำให้รหัสเดิมใช้ต่อไม่ได้
+
+ตัวสร้างรูปอยู่ใน `backend/src/pairing_qr.rs` และใช้ร่วมกันระหว่าง Web Panel กับ Portable หน้า Desktop แสดง Web Panel ผ่าน IPC ของ Agent ในเครื่อง ทดสอบ endpoint และการใช้ OTP ซ้ำด้วย `cargo test --locked --manifest-path backend/Cargo.toml --test api local_pairing_qr`
+
 ## 3. การอัปเดต
 
 ### `GET /api/v1/local/update`

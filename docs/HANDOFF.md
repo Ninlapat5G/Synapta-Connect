@@ -4,6 +4,16 @@
 
 ## 1. สถานะ
 
+### รอบ v0.3.20 · Web Panel v0.1.8 · จับคู่ด้วย QR
+
+- เปิดรับการจับคู่ในหน้า **จับคู่อุปกรณ์** บน Desktop หรือ Web Panel แล้วเลือกอะแดปเตอร์ LAN หรือ VPN ใน Windows Portable ตัวเลือกอยู่ใต้รหัส 8 หลักและแสดง QR ทันที
+- ใน SynaptaCode เปิด **Pair a device** → **Pair with QR code** สแกนด้วยกล้องหรือเลือกภาพ แล้วตรวจ IP พอร์ตและลายนิ้วมือก่อนกด **Pair** การกรอกรหัส 8 หลักใช้ได้กับ Connect รุ่นเดิม
+- สัญญาอยู่ใน [PANEL_API.md](PANEL_API.md#qr-สำหรับจับคู่) ตัวสร้างอยู่ที่ `backend/src/pairing_qr.rs` ใช้ OTP และลายนิ้วมือเดิม ส่วน Windows Portable ใช้พอร์ตจริงที่โปรแกรมจองไว้และยกเลิกเซสชันเมื่อปิด
+- ทดสอบฝั่ง Connect บน Windows 11 ด้วย Rust 1.99.1 และ Node.js 24.19.0 โดยรัน `cargo test --offline --locked --manifest-path backend/Cargo.toml` ผ่าน 111 รายการ ข้าม 4 รายการที่ต้องใช้ Python สำหรับ SDP, multicast, การจับหน้าจอ หรือบอร์ดจริง
+- การทดสอบร่วมใช้ SynaptaCode จากฐาน v1.0.129 บนพอร์ตทดสอบ 17420 พร้อม registry และ identity แยก ใช้รหัสใหม่ทุกครั้งและรายงานเฉพาะผล
+- Windows 11 แสดง QR ที่ SynaptaCode อ่านได้จาก Web Panel และหน้าต่าง Portable จริง ทดสอบการออกใหม่ การปฏิเสธลายนิ้วมือผิดและรหัสที่ใช้ซ้ำ กับการหมดอายุจริงหลัง 120 วินาที
+- app01 ผ่านการทดสอบแบบรัน Agent แยกบน Windows Server 2016 ทั้ง QR, mTLS และการเปิด v0.3.20 ด้วยข้อมูลทดสอบที่สร้างจาก v0.3.19 คู่เดิมยังเรียก `system.profile` ได้หลังสลับรุ่นและหลังเพิกถอนคู่ที่เพิ่มด้วย QR
+
 ### รอบ v0.3.19 · SDP OTA (2026-11-27) — อัปเดตเฟิร์มแวร์ ESP32 ผ่าน Connect
 
 - RPC `sdp.ota.module` / `sdp.ota.status` / `sdp.ota.upload` (`src/sdp_ota.rs`) เรียก CLI `tools/sdp-ota/sdp_ota.py` จาก SDP checkout

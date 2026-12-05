@@ -25,6 +25,7 @@ pub mod netif;
 pub mod network;
 pub mod open_panel;
 pub mod pairing;
+mod pairing_qr;
 pub mod panel;
 pub mod panel_https;
 pub mod platform;

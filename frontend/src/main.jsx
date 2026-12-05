@@ -178,7 +178,8 @@ function App({ code }) {
   const notify = text => setNotice({ text, error: true });
   const label = pages.find(([id]) => id === page)[1];
   const online = connection === 'online';
-  const controls = { action, disabled: busy || !online, confirm: setConfirmation, notify };
+  const controls = { action, disabled: busy || !online, confirm: setConfirmation, notify,
+    loadPairingQr: session.loadPairingQr };
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;

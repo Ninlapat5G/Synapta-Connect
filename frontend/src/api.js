@@ -10,6 +10,7 @@ export const openWeb = () => invoke('open_web');
 export const routes = {
   status: LOCAL + '/status',
   pairing: LOCAL + '/pairing/',
+  pairingQr: LOCAL + '/pairing/qr',
   devices: LOCAL + '/devices/',
   disconnect: LOCAL + '/kill-all',
   updates: LOCAL + '/update',

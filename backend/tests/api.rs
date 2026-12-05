@@ -898,6 +898,45 @@ async fn pty_over_wss_and_closes_on_revoke() {
 }
 
 #[tokio::test]
+async fn local_pairing_qr_uses_the_current_otp_and_requires_owner_access() {
+    let a = start().await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/local/pairing/qr", a.local_base);
+    let body = json!({"address":"127.0.0.1"});
+    let request = || client.post(&url).header("x-synapta-local", &a.app.local_token);
+
+    assert_eq!(client.post(&url).json(&body).send().await.unwrap().status(), 403);
+    assert_eq!(request().json(&body).send().await.unwrap().status(), 409);
+    let otp = a.app.auth.open_pairing();
+    assert_eq!(request().json(&body).send().await.unwrap().status(), 400);
+    assert_eq!(
+        request()
+            .json(&json!({"address":"invalid"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
+
+    if let Some(address) = synapta_connect::netif::list().first() {
+        let response = request().json(&json!({"address":address.ip})).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let image: Value = response.json().await.unwrap();
+        assert_eq!(image["otp"], otp.otp);
+        assert_eq!(image["expires_at"], otp.expires_at);
+        assert_eq!(image["port"], a.app.network.state().ports.port);
+        let png = B64.decode(image["png"].as_str().unwrap()).unwrap();
+        assert!(image::load_from_memory_with_format(&png, image::ImageFormat::Png).is_ok());
+    }
+
+    a.pair(&otp.otp, a.app.host.public_key).await.unwrap();
+    assert_eq!(request().json(&body).send().await.unwrap().status(), 409);
+    assert_eq!(a.pair(&otp.otp, a.app.host.public_key).await.unwrap_err().0, 403);
+}
+
+#[tokio::test]
 async fn local_panel_guards_and_controls() {
     let a = start_paired().await;
     let url = format!("{}/api/v1/local/status", a.local_base);
@@ -1210,18 +1249,28 @@ async fn sdp_ota_live_board_upload_is_verified_after_reboot() {
     std::fs::write(&config, serde_json::to_vec(&cfg).unwrap()).unwrap();
 
     let module = a.call("sdp.ota.module", json!({})).await;
-    assert_eq!((&module["status"], &module["firmwareWrite"]), (&json!("ready"), &json!(true)), "{module}");
+    assert_eq!(
+        (&module["status"], &module["firmwareWrite"]),
+        (&json!("ready"), &json!(true)),
+        "{module}"
+    );
     let before = a.call("sdp.ota.status", json!({"deviceId": device})).await;
     println!("before: {before}");
     assert_ne!(before["runningBuildId"], build, "บอร์ดรันบิลด์นี้อยู่แล้ว");
 
     let reply = a
-        .call("sdp.ota.upload", json!({"deviceId": device, "projectId": project, "buildId": build}))
+        .call(
+            "sdp.ota.upload",
+            json!({"deviceId": device, "projectId": project, "buildId": build}),
+        )
         .await;
     println!("upload: {}", reply["result"]);
     assert_eq!(reply["result"]["outcome"], "verified", "{reply}");
     let after = a.call("sdp.ota.status", json!({"deviceId": device})).await;
     println!("after: {after}");
-    assert_eq!((&after["runningBuildId"], &after["bootState"]), (&json!(build), &json!("confirmed")));
+    assert_eq!(
+        (&after["runningBuildId"], &after["bootState"]),
+        (&json!(build), &json!("confirmed"))
+    );
     std::fs::remove_file(config).ok();
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { desktop, request, routes, serviceControl, serviceStatus, openWeb } from './api';
 
 const offline = 'เชื่อมต่อ Agent ไม่ได้ กำลังลองใหม่อัตโนมัติ';
@@ -35,6 +35,12 @@ export function useSession(code) {
   const refresh = useRef(null);
   const token = useRef(cached);
   const pending = useRef(false);
+  const loadPairingQr = useCallback((address, signal) => request(routes.pairingQr, {
+    method: 'POST',
+    body: { address },
+    token: token.current,
+    signal,
+  }), []);
 
   useEffect(() => {
     if (!code && !desktop && !cached) return;
@@ -159,6 +165,6 @@ export function useSession(code) {
     return run(() => serviceControl(action), 'ส่งคำสั่งให้ Windows Service แล้ว');
   }
 
-  return { ...state, service, action, serviceAction, openBrowser: () => run(openWeb, 'เปิด Web Panel แล้ว'),
+  return { ...state, service, action, serviceAction, loadPairingQr, openBrowser: () => run(openWeb, 'เปิด Web Panel แล้ว'),
     refresh: () => refresh.current?.(), busy, notice, setNotice };
 }

@@ -3,31 +3,78 @@ import { Cable, KeyRound, Laptop, Network, Plus, RefreshCw, ShieldMinus, Wifi } 
 import { formatDate, routes } from './api';
 import { Button, Card, CopyButton, SectionTitle, Status } from './ui';
 
-function Clock({ expiresAt }) {
-  const [now, setNow] = useState(Date.now());
+function PairingQr({ address, port, otp, expiresAt, load }) {
+  const [image, setImage] = useState(null);
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  const seconds = Math.max(0, Math.ceil(expiresAt - now / 1000));
-  return <span aria-live="off">เหลือ {seconds} วินาที</span>;
+    const current = new AbortController();
+    load(address, current.signal).then(result => {
+      if (current.signal.aborted) return;
+      const matches = result.otp === otp && result.expires_at === expiresAt && result.port === port;
+      setImage(matches && result.png ? result.png : '');
+    }).catch(() => {
+      if (!current.signal.aborted) setImage('');
+    });
+    return () => current.abort();
+  }, [address, port, otp, expiresAt, load]);
+
+  if (image) {
+    return <img src={`data:image/png;base64,${image}`} alt="QR สำหรับจับคู่ใน Synapta Code"
+      className="mx-auto mt-3 block max-w-full bg-white [image-rendering:pixelated]" />;
+  }
+  return <p className="mt-3 text-sm text-muted" role="status">
+    {image === null ? 'กำลังโหลด QR' : 'QR ยังใช้ไม่ได้ กรุณาใช้รหัส 8 หลักหรือออก QR ใหม่'}
+  </p>;
 }
 
-export function Pairing({ data, action, disabled, notify }) {
+function PairingCode({ data, disabled, loadPairingQr, notify }) {
+  const [selection, setSelection] = useState('');
+  const [now, setNow] = useState(Date.now());
+  const expiresAt = data.otp_expires_at;
+  useEffect(() => {
+    if (!expiresAt) return;
+    const interval = setInterval(() => setNow(Date.now()), 1000);
+    const expiry = setTimeout(() => setNow(Date.now()), Math.max(0, expiresAt * 1000 - Date.now()));
+    return () => { clearInterval(interval); clearTimeout(expiry); };
+  }, [expiresAt]);
+  const seconds = Math.max(0, Math.ceil(expiresAt - now / 1000));
+  const otp = data.pairing_mode && seconds > 0 ? data.otp : null;
+  const adapters = [...new Map((data.addresses || []).map(adapter => [adapter.ip, adapter])).values()];
+  const address = adapters.some(adapter => adapter.ip === selection) ? selection
+    : (adapters.find(adapter => adapter.kind === 'physical') || adapters[0])?.ip;
+  const port = data.network?.port;
+
+  return <>
+    {otp && <p className="mt-2 text-sm text-muted" aria-live="off">เหลือ {seconds} วินาที</p>}
+    {otp && port && address && !disabled && !data.pairing?.locked_for_secs && <div className="inset mt-4 rounded-xl p-3 sm:px-4">
+      <label className="block text-sm">
+        เครือข่ายสำหรับจับคู่
+        <select value={address} onChange={event => setSelection(event.target.value)}
+          className="mt-1 block min-h-11 w-full rounded-lg border border-line bg-panel px-2">
+          {adapters.map(adapter => <option key={adapter.ip} value={adapter.ip}>{adapter.name} · {adapter.ip}</option>)}
+        </select>
+      </label>
+      <PairingQr key={JSON.stringify([address, port, otp, expiresAt])} address={address} port={port}
+        otp={otp} expiresAt={expiresAt} load={loadPairingQr} />
+    </div>}
+    <div className="inset mt-4 flex min-h-18 flex-wrap items-center justify-between gap-2 rounded-xl p-3 sm:px-4">
+      <code className="select-all text-2xl font-semibold tracking-[.13em] sm:text-3xl"
+        aria-label={otp ? 'รหัสจับคู่ ' + otp : 'ไม่มีรหัสจับคู่'}>
+        {otp || '•••• ••••'}
+      </code>
+      {!!otp && <CopyButton text={otp} onError={notify} />}
+    </div>
+  </>;
+}
+
+export function Pairing({ data, action, disabled, notify, loadPairingQr }) {
   const failures = data.pairing?.recent_failures || [];
   const locked = data.pairing?.locked_for_secs;
   return <Card>
-    <SectionTitle icon={KeyRound} description="นำรหัส 8 หลักไปใส่ใน Synapta Code บนอุปกรณ์ที่จะเชื่อมต่อ">จับคู่อุปกรณ์</SectionTitle>
+    <SectionTitle icon={KeyRound} description="สแกน QR หรือกรอกรหัส 8 หลักใน Synapta Code">จับคู่อุปกรณ์</SectionTitle>
     <div className="flex flex-wrap items-center gap-2">
       <Status tone={data.pairing_mode ? 'good' : 'neutral'}>{data.pairing_mode ? 'เปิดรับการจับคู่' : 'ปิดรับการจับคู่'}</Status>
-      {data.otp_expires_at && <span className="text-sm text-muted"><Clock expiresAt={data.otp_expires_at} /></span>}
     </div>
-    <div className="inset mt-4 flex min-h-18 flex-wrap items-center justify-between gap-2 rounded-xl p-3 sm:px-4">
-      <code className="select-all text-2xl font-semibold tracking-[.13em] sm:text-3xl" aria-label={data.otp ? 'รหัสจับคู่ ' + data.otp : 'ไม่มีรหัสจับคู่'}>
-        {data.otp || '•••• ••••'}
-      </code>
-      {!!data.otp && <CopyButton text={data.otp} onError={notify} />}
-    </div>
+    <PairingCode data={data} disabled={disabled} loadPairingQr={loadPairingQr} notify={notify} />
     {Boolean(locked || failures.length) && <div className="alert mt-4 rounded-xl p-3 text-sm">
       <p>{locked ? 'ล็อกการจับคู่อีก ' + locked + ' วินาที' : 'รายการจับคู่ไม่สำเร็จล่าสุด'}</p>
       <ul className="mt-1 space-y-1 break-all">
@@ -56,7 +103,7 @@ export function NetworkDetails({ data }) {
   </Card>;
 }
 
-export function Devices({ data, action, disabled, confirm, notify }) {
+export function Devices({ data, action, disabled, confirm, notify, loadPairingQr }) {
   const devices = data.devices || [];
   return <div className="grid gap-4 xl:grid-cols-[1.45fr_1fr]">
     <Card className="xl:row-span-2">
@@ -82,7 +129,7 @@ export function Devices({ data, action, disabled, confirm, notify }) {
         <p>ยังไม่มีอุปกรณ์ที่ได้รับสิทธิ์</p>
       </div>}
     </Card>
-    <Pairing data={data} action={action} disabled={disabled} notify={notify} />
+    <Pairing data={data} action={action} disabled={disabled} notify={notify} loadPairingQr={loadPairingQr} />
     <Card>
       <SectionTitle icon={Cable} description="ตัดการเชื่อมต่อที่เปิดอยู่ อุปกรณ์ที่จับคู่แล้วสามารถเชื่อมต่อใหม่ได้">การเชื่อมต่อ</SectionTitle>
       <Button variant="danger" disabled={disabled} onClick={() => confirm({

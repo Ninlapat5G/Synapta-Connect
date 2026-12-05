@@ -6,6 +6,7 @@ use crate::{
     app::App,
     netif,
     network::NetworkRequest,
+    pairing_qr,
     panel::{self, Scope},
     panel_https::ListenerPort,
     profile, proof,
@@ -21,7 +22,10 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, net::SocketAddr};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+};
 
 pub fn router(app: App) -> Router {
     Router::new()
@@ -55,6 +59,7 @@ fn management(app: App) -> Router<App> {
         .route("/api/v1/local/status", get(status))
         .route("/api/v1/local/pairing/open", post(open_pairing))
         .route("/api/v1/local/pairing/close", post(close_pairing))
+        .route("/api/v1/local/pairing/qr", post(pairing_qr_image))
         .route("/api/v1/local/devices/{id}/revoke", post(revoke))
         .route("/api/v1/local/kill-all", post(kill_all))
         .route("/api/v1/local/update", get(update_status))
@@ -310,6 +315,52 @@ async fn open_pairing(State(app): State<App>) -> Json<Value> {
 async fn close_pairing(State(app): State<App>) -> Json<Value> {
     app.auth.close_pairing();
     Json(json!({"pairing_mode": false}))
+}
+
+#[derive(Deserialize)]
+struct PairingQrRequest {
+    address: Ipv4Addr,
+}
+
+async fn pairing_qr_image(State(app): State<App>, Json(body): Json<PairingQrRequest>) -> Response {
+    if app.auth.pairing_report()["locked_for_secs"].is_u64() {
+        return error(StatusCode::CONFLICT, "pairing_locked", "Pairing is temporarily locked");
+    }
+    let Some(otp) = app.auth.current_otp() else {
+        return error(StatusCode::CONFLICT, "pairing_closed", "Pairing is closed");
+    };
+    let address = IpAddr::V4(body.address);
+    if !pairing_qr::addresses().iter().any(|adapter| adapter.ip == address) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "invalid_pairing_address",
+            "Address is not active on this host",
+        );
+    }
+
+    let port = app.network.state().ports.port;
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use image::ImageEncoder;
+        let image = pairing_qr::image(body.address, port, &otp, &app.host)?;
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png).write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::L8,
+        )?;
+        Ok(json!({ "png": STANDARD.encode(png), "otp": otp.otp, "expires_at": otp.expires_at, "port": port }))
+    })
+    .await;
+    match result {
+        Ok(Ok(image)) => Json(image).into_response(),
+        _ => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "pairing_qr_failed",
+            "Could not render the pairing QR code",
+        ),
+    }
 }
 
 async fn revoke(State(app): State<App>, Path(id): Path<String>) -> Json<Value> {

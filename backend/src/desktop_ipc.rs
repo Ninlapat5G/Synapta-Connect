@@ -95,6 +95,7 @@ fn allowed(method: &str, path: &str) -> bool {
             "POST",
             "pairing/open"
             | "pairing/close"
+            | "pairing/qr"
             | "kill-all"
             | "update/check"
             | "update/apply"

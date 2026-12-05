@@ -1,6 +1,6 @@
 [package]
 name = "synapta-connect"
-version = "0.3.19"
+version = "0.3.20"
 edition = "2024"
 
 [[bin]]
@@ -29,6 +29,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 is_elevated = "0.1.2"
 mdns-sd = "0.22.0"
 portable-pty = "0.9.0"
+qrcodegen = "1.8.0"
 rand = "0.10.4"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
