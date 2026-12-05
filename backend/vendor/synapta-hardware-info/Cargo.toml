@@ -1,0 +1,16 @@
+[package]
+name = "synapta-hardware-info"
+version = "0.1.0"
+edition = "2024"
+description = "Local CPU, memory, storage and graphics inventory for Synapta"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+
+[target.'cfg(windows)'.dependencies]
+serde_json = "1"
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+
+[dev-dependencies]
+serde_json = "1"

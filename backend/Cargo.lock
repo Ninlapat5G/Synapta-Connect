@@ -4780,6 +4780,7 @@ dependencies = [
  "shared_library",
  "socket2",
  "spake2",
+ "synapta-hardware-info",
  "sysinfo",
  "tauri",
  "tauri-build",
@@ -4794,6 +4795,16 @@ dependencies = [
  "windows-service",
  "x509-parser",
  "xcap",
+]
+
+[[package]]
+name = "synapta-hardware-info"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "windows 0.62.2",
 ]
 
 [[package]]

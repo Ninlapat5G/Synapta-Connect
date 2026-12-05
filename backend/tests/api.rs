@@ -492,6 +492,15 @@ async fn exec_and_profile() {
     let p = a.call("system.profile", json!({"include_env": true})).await;
     assert!(p["cpu"]["logical_cores"].as_u64().unwrap() > 0);
     assert!(p["memory"]["total_bytes"].as_u64().unwrap() > 0);
+    let hardware = &p["hardware"];
+    let status = hardware["status"].as_str().unwrap();
+    assert!(["fresh", "stale", "timed_out", "unavailable"].contains(&status));
+    if matches!(status, "fresh" | "stale") {
+        let inventory = &hardware["inventory"];
+        for category in ["processors", "memory_modules", "physical_disks", "gpus"] {
+            assert!(inventory[category].is_array(), "{category} missing from {inventory}");
+        }
+    }
     assert!(["standard", "administrator", "system", "root"].contains(&p["privilege"]["level"].as_str().unwrap()));
     let env = p["env"].as_object().unwrap();
     assert!(!env.is_empty());

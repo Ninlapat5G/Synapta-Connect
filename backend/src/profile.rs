@@ -11,9 +11,7 @@ use std::{
     },
     time::Duration,
 };
-use sysinfo::{
-    Disks, MINIMUM_CPU_UPDATE_INTERVAL, Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind, Users,
-};
+use sysinfo::{Disks, Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind, Users};
 
 #[derive(Deserialize, Default)]
 pub struct Params {
@@ -54,11 +52,8 @@ fn masked_env(vars: impl Iterator<Item = (String, String)>) -> BTreeMap<String, 
 }
 
 fn collect(mode: Mode) -> Res<Value> {
-    let mut sys = System::new()?;
-    sys.refresh_cpu_all();
-    sys.refresh_memory();
-    std::thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
-    sys.refresh_cpu_usage();
+    let (cpu, memory) = synapta_hardware_info::usage()?;
+    let hardware = synapta_hardware_info::inventory(Duration::from_secs(2));
 
     let (disks, disks_complete) = disks_or_last_known();
 
@@ -66,11 +61,9 @@ fn collect(mode: Mode) -> Res<Value> {
         "hostname": System::host_name().ok(),
         "os": {"name": System::name().ok(), "version": System::long_os_version().ok(),
                "kernel": System::kernel_version().ok(), "arch": System::cpu_arch()},
-        "cpu": {"model": sys.cpus().first().map(|c| c.brand().to_string()),
-                "physical_cores": System::physical_core_count().ok(),
-                "logical_cores": sys.cpus().len(),
-                "usage_percent": sys.global_cpu_usage()},
-        "memory": {"total_bytes": sys.total_memory(), "available_bytes": sys.available_memory()},
+        "cpu": cpu,
+        "memory": memory,
+        "hardware": hardware,
         "disks_complete": disks_complete,
         "disks": disks,
         "network": netif::list(),
