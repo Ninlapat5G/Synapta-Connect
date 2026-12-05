@@ -383,8 +383,10 @@ async fn health(State(app): State<App>, Query(q): Query<HashMap<String, String>>
         .get("nonce")
         .filter(|n| n.len() <= 64 && n.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(|n| proof::make(&app.local_token, proof::HEALTH, &proof::health_message(n, version, pid)));
-    Json(json!({"ok": true, "version": version, "pid": pid,
-                "uptime_secs": app.started.elapsed().as_secs(), "proof": proof}))
+    Json(
+        json!({"ok": true, "version": version, "pid": pid, "platform": std::env::consts::OS,
+                "uptime_secs": app.started.elapsed().as_secs(), "proof": proof}),
+    )
 }
 
 // ---------- panel ----------
@@ -475,6 +477,9 @@ async fn enable_panel(State(app): State<App>) -> Response {
 
 async fn update_status(State(app): State<App>) -> Json<Value> {
     let mut state = app.updates.status();
+    if cfg!(target_os = "linux") {
+        state["agent_update_method"] = json!("package_manager");
+    }
     state["web"] = app.web_updates.status();
     state["web_source"] = json!(app.settings.get().update.web_source);
     Json(state)

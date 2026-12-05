@@ -2,12 +2,14 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 
 const LOCAL = '/api/v1/local';
 export const panelCommand = String.raw`& "C:\Program Files\SynaptaConnect\synapta-connect.exe" panel`;
+export const linuxPanelCommand = 'sudo synapta-connect panel --link';
 export const desktop = isTauri();
 export const serviceStatus = () => invoke('service_status');
 export const serviceControl = action => invoke('service_control', { action });
 export const openWeb = () => invoke('open_web');
 
 export const routes = {
+  health: LOCAL + '/health',
   status: LOCAL + '/status',
   pairing: LOCAL + '/pairing/',
   pairingQr: LOCAL + '/pairing/qr',

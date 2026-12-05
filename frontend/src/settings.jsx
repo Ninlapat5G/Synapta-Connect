@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Globe, Monitor, Network, Radio, Settings2, Terminal } from 'lucide-react';
-import { desktop, panelCommand, routes } from './api';
+import { desktop, linuxPanelCommand, panelCommand, routes } from './api';
 import { Button, Card, CopyButton, Field, SectionTitle, Toggle } from './ui';
 
 const portFields = [
@@ -23,7 +23,7 @@ function portsValid(values) {
     && Number(values.port) !== Number(values.local_port);
 }
 
-export function NetworkSettings({ network, disabled, action, confirm }) {
+export function NetworkSettings({ linux, network, disabled, action, confirm }) {
   const [draft, setDraft] = useState(null);
   if (!network) return null;
   const next = draft || network;
@@ -52,7 +52,7 @@ export function NetworkSettings({ network, disabled, action, confirm }) {
       confirm({
         title: 'ใช้การตั้งค่าเครือข่ายใหม่',
         text: !currentChannelEnabled
-          ? 'ช่องทางที่กำลังใช้อยู่จะถูกปิด หากต้องการเปิด localhost กลับ ให้รัน ' + panelCommand + ' --enable-local ใน PowerShell บนเครื่องที่ติดตั้ง'
+          ? 'ช่องทางที่กำลังใช้อยู่จะถูกปิด หากต้องการเปิด localhost กลับ ให้รัน ' + (linux ? linuxPanelCommand : panelCommand) + ' --enable-local บนเครื่องที่ติดตั้ง'
           : desktop ? 'เครื่องที่กำลังเชื่อมต่ออาจต้องใช้พอร์ตใหม่' : 'เครื่องที่กำลังเชื่อมต่ออาจต้องใช้พอร์ตใหม่ และหน้าจัดการจะย้ายไปพอร์ตใหม่เมื่อบันทึกสำเร็จ',
         label: 'บันทึกและใช้ค่าใหม่',
         run,
@@ -192,7 +192,19 @@ function createCommand(values) {
   };
 }
 
-export function InstallGuide({ notify }) {
+export function InstallGuide({ linux, notify }) {
+  return linux ? <Card>
+    <SectionTitle icon={Terminal} description="ดาวน์โหลดแพ็กเกจที่ตรงกับสถาปัตยกรรมของเครื่อง">ติดตั้งบน Linux</SectionTitle>
+    <ul className="grid gap-3">
+      <li>Debian หรือ Ubuntu <code className="block">sudo apt install ./synapta-connect_รุ่น_สถาปัตยกรรม.deb</code></li>
+      <li>ระบบที่ใช้ RPM <code className="block">sudo dnf install ./synapta-connect-รุ่น.สถาปัตยกรรม.rpm</code></li>
+    </ul>
+    <p className="mt-4">สร้างลิงก์เปิด Web Panel ด้วย <code>{linuxPanelCommand}</code></p>
+    <CopyButton text={linuxPanelCommand} onError={notify} />
+  </Card> : <WindowsInstallGuide notify={notify} />;
+}
+
+function WindowsInstallGuide({ notify }) {
   const [values, setValues] = useState(initialInstall);
   const change = (field, value) => setValues(current => ({ ...current, [field]: value }));
   const { command, error } = createCommand(values);

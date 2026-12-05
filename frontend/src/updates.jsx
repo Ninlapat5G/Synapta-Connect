@@ -72,7 +72,12 @@ export function UpdateTrack({ title, description, data, base, action, confirm, d
 
 export function Updates({ update, web, ...controls }) {
   return <div className="grid gap-4">
-    <UpdateTrack title="Agent backend" description="โปรแกรม Rust ที่ทำงานบนเครื่องปลายทาง" data={update} base={routes.updates} backend {...controls} />
+    {update.agent_update_method === 'package_manager'
+      ? <Card>
+        <SectionTitle icon={Download} description="ติดตั้งอัปเดต Agent ผ่านตัวจัดการแพ็กเกจบนเครื่อง Linux">Agent backend</SectionTitle>
+        <Status tone="neutral">{update.current_version || '—'}</Status>
+      </Card>
+      : <UpdateTrack title="Agent backend" description="โปรแกรม Rust ที่ทำงานบนเครื่องปลายทาง" data={update} base={routes.updates} backend {...controls} />}
     {web && <UpdateTrack title="เว็บ panel" description="หน้าจัดการที่เปิดในเบราว์เซอร์" data={web} base={routes.webUpdates} {...controls} />}
   </div>;
 }

@@ -37,12 +37,13 @@ jobs:
           rustup update stable
           rustup default stable
           test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: cargo-cache
         with:
           path: |
             ~/.cargo/registry
             backend/target
-          key: linux-${{ matrix.arch }}-${{ hashFiles('backend/Cargo.lock', '.github/workflows/platform-linux.yml') }}
+          key: linux-no-dev-debug-${{ matrix.arch }}-${{ hashFiles('backend/Cargo.lock') }}
       - name: Build embedded Web Panel
         run: |
           npm --prefix frontend ci --no-audit --no-fund
@@ -54,6 +55,15 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: 'false'
         run: |
           cargo build --release --locked --manifest-path backend/Cargo.toml --bin synapta-connect --bin synapta-connect-portable
+      - uses: actions/cache/save@v4
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            backend/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - name: Package Linux artifacts
+        run: |
           bash installer/linux/build-packages.sh backend/target/release dist/linux deb
           bash installer/linux/build-packages.sh backend/target/release dist/linux rpm
           (cd dist/linux && sha256sum --check SHA256SUMS)
@@ -64,6 +74,12 @@ jobs:
           portable="$(mktemp -d)"
           tar -xzf dist/linux/*.tar.gz -C "$portable"
           python3 installer/linux/smoke-portable.py "$portable"/SynaptaConnectPortable-*/synapta-connect-portable
+      - name: Check DEB and Portable dependencies on Debian 13
+        run: |
+          docker run --rm -v "$PWD/dist/linux:/packages:ro" debian:13 sh -ec 'apt-get update && apt-get install -y /packages/*.deb && synapta-connect --version && tar -C /tmp -xzf /packages/*.tar.gz && /tmp/SynaptaConnectPortable-*/synapta-connect-portable --version'
+      - name: Check RPM installation on Fedora 44
+        run: |
+          docker run --rm -v "$PWD/dist/linux:/packages:ro" fedora:44 sh -ec 'dnf install -y /packages/*.rpm && synapta-connect --version && getent passwd synapta-connect'
       - uses: actions/upload-artifact@v4
         with:
           name: synapta-connect-linux-${{ matrix.arch }}

@@ -55,7 +55,11 @@ fn production_update_env(mode: Mode) -> UpdateEnv {
     let trigger: Arc<dyn crate::update::Trigger> = Arc::new(NoInstaller);
     let _ = mode;
     UpdateEnv {
-        pubkey: manifest::embedded_pubkey(),
+        pubkey: if cfg!(windows) {
+            manifest::embedded_pubkey()
+        } else {
+            None
+        },
         trigger,
         current: Version::current(),
     }
@@ -64,11 +68,16 @@ fn production_update_env(mode: Mode) -> UpdateEnv {
 impl AppState {
     pub fn new(config: Config) -> anyhow::Result<App> {
         let env = production_update_env(config.mode);
-        AppState::new_with_update_env(config, env)
+        AppState::new_with_keys(config, env, manifest::embedded_pubkey())
     }
 
     /// เทสต์ใช้ช่องนี้ใส่ public key / ตัวติดตั้งปลอม
-    pub fn new_with_update_env(mut config: Config, update_env: UpdateEnv) -> anyhow::Result<App> {
+    pub fn new_with_update_env(config: Config, update_env: UpdateEnv) -> anyhow::Result<App> {
+        let web_key = update_env.pubkey;
+        Self::new_with_keys(config, update_env, web_key)
+    }
+
+    fn new_with_keys(mut config: Config, update_env: UpdateEnv, web_key: Option<[u8; 32]>) -> anyhow::Result<App> {
         // เทียบ root แบบ canonical ตั้งแต่ต้น: ถ้า root ไม่มีอยู่ ให้ล้มตอนเริ่มดีกว่าปล่อยให้ไม่จำกัดเงียบ ๆ
         config.file_roots = config
             .file_roots
@@ -88,7 +97,7 @@ impl AppState {
         if !portable {
             crate::platform::write_private_for(&config.data_dir.join("local_token"), local_token.as_bytes(), &readers)?;
         }
-        let web_updates = Arc::new(WebUpdater::new(&config.data_dir, settings.clone(), update_env.pubkey));
+        let web_updates = Arc::new(WebUpdater::new(&config.data_dir, settings.clone(), web_key));
         let updates = Arc::new(UpdateManager::new(
             update_env,
             settings.clone(),

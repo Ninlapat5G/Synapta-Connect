@@ -6,6 +6,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -39,8 +40,19 @@ with tempfile.TemporaryDirectory(prefix="synapta-portable-test-") as directory:
             if re.search(rb"Pairing code: [0-9]{8}", received):
                 break
         assert re.search(rb"Pairing code: [0-9]{8}", received), "Portable did not display a pairing code"
+        endpoint = re.search(rb"\r?\n(\d+\.\d+\.\d+\.\d+):(\d+)\r?\n", received)
+        assert endpoint, "Portable did not announce its QR endpoint"
+        host, port = endpoint[1].decode(), int(endpoint[2])
+        assert port != 52401, "Portable used the installed Agent port"
+        with socket.create_connection((host, port), timeout=3):
+            pass
         process.terminate()
         assert process.wait(timeout=10) == 0, "Portable did not shut down normally"
+        try:
+            with socket.create_connection((host, port), timeout=3):
+                raise AssertionError("Portable left its TCP listener open")
+        except ConnectionRefusedError:
+            pass
         assert not list(Path(directory).iterdir()), "Portable left session data behind"
     finally:
         os.close(read_end)

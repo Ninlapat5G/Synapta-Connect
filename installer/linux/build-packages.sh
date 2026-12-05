@@ -65,7 +65,7 @@ EOF
         install -m 0755 "$agent" "$stage/SOURCES/synapta-connect"
         install -m 0644 "$package_dir/synapta-connect.service" "$package_dir/synapta-connect.conf" "$project/LICENSE" "$project/docs/THIRD_PARTY_NOTICES.txt" "$stage/SOURCES"
         rpmbuild -bb --target "$rpm" --define "_topdir $stage" --define "synapta_version $version" "$package_dir/synapta-connect.spec"
-        find "$stage/RPMS" -name 'synapta-connect-*.rpm' -type f -exec cp -- '{}' "$output/" +
+        cp -- "$stage/RPMS/$rpm"/synapta-connect-*.rpm "$output/"
         ;;
     *) printf 'Package format must be deb or rpm\n' >&2; exit 2 ;;
 esac

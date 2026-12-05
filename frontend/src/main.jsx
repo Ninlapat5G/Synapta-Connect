@@ -4,7 +4,7 @@ import { Activity, ArrowRight, Box, CircleHelp, Download, ExternalLink, Globe, L
 import { LazyMotion, domAnimation, useReducedMotion } from 'motion/react';
 import * as m from 'motion/react-m';
 import logo from '../assets/synapta-connect.png';
-import { desktop, panelCommand, readOpeningCode, routes } from './api';
+import { desktop, linuxPanelCommand, panelCommand, readOpeningCode, request, routes } from './api';
 import { Devices, NetworkDetails, Pairing } from './devices';
 import { InstallGuide, NetworkSettings, Settings } from './settings';
 import { useSession } from './session';
@@ -152,24 +152,38 @@ function SystemStatus({ data, service, online, busy, confirm, action, serviceAct
   </div>;
 }
 
-function OpenPanel({ message, notify }) {
+function OpenPanel({ linux, message, notify }) {
+  const command = linux ? linuxPanelCommand : panelCommand;
   return <Card className="max-w-2xl">
     <SectionTitle icon={ShieldCheck} description={message}>ยืนยันสิทธิ์เข้าหน้าจัดการ</SectionTitle>
-    <p className="text-sm">เปิด <strong>Synapta Connect</strong> บนเครื่องปลายทางด้วยบัญชีที่ได้รับสิทธิ์ แล้วกด <strong>เปิดเว็บ</strong> หรือรันคำสั่งนี้ใน PowerShell บนเครื่องนั้นเพื่อเปิดหน้าเว็บพร้อมยืนยันสิทธิ์</p>
+    <p className="text-sm">{linux
+      ? 'รันคำสั่งนี้ในเทอร์มินัลบนเครื่องที่ติดตั้ง แล้วเปิดลิงก์ที่ได้รับภายใน 60 วินาที'
+      : 'เปิด Synapta Connect บนเครื่องปลายทางด้วยบัญชีที่ได้รับสิทธิ์ แล้วกด เปิดเว็บ หรือรันคำสั่งนี้ใน PowerShell'}</p>
     <div className="inset mt-2 flex flex-wrap items-center justify-between gap-3 rounded-xl p-3">
-      <code className="break-all text-sm">{panelCommand}</code>
-      <CopyButton text={panelCommand} onError={notify} />
+      <code className="break-all text-sm">{command}</code>
+      <CopyButton text={command} onError={notify} />
     </div>
-    <p className="mt-3 text-sm text-muted">ถ้าเบราว์เซอร์ยังไม่เปิดพร้อมสิทธิ์ ให้ต่อท้ายคำสั่งด้วย <code className="text-ink">--link</code> แล้ววางลิงก์ที่ได้ลงใน Chrome หรือ Edge ภายใน 60 วินาที</p>
-    <p className="mt-3 text-sm text-muted">ถ้าแจ้งว่าหาไฟล์ไม่พบ ให้รัน <code className="text-ink">sc.exe qc SynaptaConnect</code> เพื่อดูพาธจริงที่ <code className="text-ink">BINARY_PATH_NAME</code></p>
-    <p className="mt-3 text-sm text-muted">ถ้าเปิดจากเครื่องอื่น ให้เจ้าของเครื่องปลายทางออกลิงก์ HTTPS ด้วยคำสั่ง <code className="break-all text-ink">{panelCommand} --lan ชื่อเครื่อง</code></p>
+    {!linux && <>
+      <p className="mt-3 text-sm text-muted">ถ้าเบราว์เซอร์ยังไม่เปิดพร้อมสิทธิ์ ให้ต่อท้ายคำสั่งด้วย <code className="text-ink">--link</code> แล้ววางลิงก์ที่ได้ลงใน Chrome หรือ Edge ภายใน 60 วินาที</p>
+      <p className="mt-3 text-sm text-muted">ถ้าแจ้งว่าหาไฟล์ไม่พบ ให้รัน <code className="text-ink">sc.exe qc SynaptaConnect</code> เพื่อดูพาธจริงที่ <code className="text-ink">BINARY_PATH_NAME</code></p>
+    </>}
+    <p className="mt-3 text-sm text-muted">ถ้าเปิดจากเครื่องอื่น ให้เจ้าของเครื่องปลายทางออกลิงก์ HTTPS ด้วยคำสั่ง <code className="break-all text-ink">{command} --lan ชื่อเครื่อง</code></p>
   </Card>;
 }
 
 function App({ code }) {
   const session = useSession(code);
   const { status, update, connection, message, action, busy, notice, setNotice } = session;
+  const [linux, setLinux] = useState(false);
   const [theme, setTheme] = useState(initialTheme);
+  useEffect(() => {
+    if (desktop) return;
+    const controller = new AbortController();
+    request(routes.health, { signal: controller.signal })
+      .then(health => setLinux(health.platform === 'linux'))
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
   const [page, setPage] = useState(currentPage);
   const [confirmation, setConfirmation] = useState(null);
   const reducedMotion = useReducedMotion();
@@ -237,14 +251,14 @@ function App({ code }) {
           initial={reducedMotion ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
           transition={{ duration: reducedMotion ? 0 : 0.24, ease: [0.2, 0.7, 0.2, 1] }}>
         <h1 className="font-display text-3xl font-semibold sm:text-4xl">{label}</h1>
-        {page === 'install' ? <InstallGuide notify={notify} /> : <>
+        {page === 'install' ? <InstallGuide linux={linux} notify={notify} /> : <>
           {page === 'overview' && (desktop || status) && <>
             <HostBanner data={status} online={online} service={session.service} checkedAt={session.checkedAt} />
             <SystemStatus data={status} online={online} service={session.service} busy={busy} confirm={setConfirmation}
               action={action} serviceAction={session.serviceAction} openBrowser={session.openBrowser} />
           </>}
           {connection === 'opening' && <p role="status" className="text-muted">กำลังเชื่อมต่อกับ Agent</p>}
-          {connection === 'locked' && <OpenPanel message={message} notify={notify} />}
+          {connection === 'locked' && <OpenPanel linux={linux} message={message} notify={notify} />}
           {connection === 'offline' && <div className="connection-alert alert flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3">
             <span role="status">{message}</span><Button icon={RefreshCw} disabled={busy} onClick={session.refresh}>ตรวจอีกครั้ง</Button>
           </div>}
@@ -253,7 +267,7 @@ function App({ code }) {
           {status && update && <>
             {page === 'overview' && <Overview data={status} update={update} navigate={navigate} {...controls} />}
             {page === 'devices' && <Devices data={status} {...controls} />}
-            {page === 'network' && <NetworkSettings network={status.network} {...controls} />}
+            {page === 'network' && <NetworkSettings linux={linux} network={status.network} {...controls} />}
             {page === 'updates' && <Updates update={update} web={update.web} {...controls} />}
             {page === 'settings' && <Settings data={status} update={update} {...controls} />}
           </>}
