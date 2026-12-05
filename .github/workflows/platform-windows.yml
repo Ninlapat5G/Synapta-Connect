@@ -45,16 +45,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $prior = Join-Path $env:RUNNER_TEMP 'synapta-connect-0319'
-          gh release download v0.3.19 --dir $prior --pattern 'SynaptaConnect-v0.3.19.exe' --pattern 'manifest.json'
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to download the prior Windows Agent' }
-          $previous = Join-Path $prior 'SynaptaConnect-v0.3.19.exe'
-          $manifest = Get-Content -Raw (Join-Path $prior 'manifest.json') | ConvertFrom-Json
-          if ((Get-FileHash $previous -Algorithm SHA256).Hash -ne $manifest.sha256 -or (Get-Item $previous).Length -ne $manifest.size) {
-            throw 'The previous release differs from its published manifest'
+          $binaries = @{}
+          foreach ($version in '0.3.15','0.3.19') {
+            $folder = Join-Path $env:RUNNER_TEMP "synapta-connect-$version"
+            $file = "SynaptaConnect-v$version.exe"
+            gh release download "v$version" --dir $folder --pattern $file --pattern 'manifest.json'
+            if ($LASTEXITCODE -ne 0) { throw "Unable to download Windows Agent $version" }
+            $binary = Join-Path $folder $file
+            $manifest = Get-Content -Raw (Join-Path $folder 'manifest.json') | ConvertFrom-Json
+            if ((Get-FileHash $binary -Algorithm SHA256).Hash -ne $manifest.sha256 -or (Get-Item $binary).Length -ne $manifest.size) {
+              throw "Release $version differs from its published manifest"
+            }
+            $binaries[$version] = $binary
           }
           $setup = Get-ChildItem -Path dist/release/backend/v*/SynaptaConnectSetup-*.exe | Select-Object -First 1
           $verify = Start-Process -FilePath $setup.FullName -ArgumentList '--verify-payload' -WindowStyle Hidden -Wait -PassThru
           if ($verify.ExitCode -ne 0) { throw 'Setup embedded payload verification failed' }
           $candidate = Get-ChildItem -Path dist/release/backend/v*/SynaptaConnect-v*.exe | Select-Object -First 1
-          ./installer/windows/smoke-service.ps1 -Previous $previous -Candidate $candidate.FullName
+          ./installer/windows/smoke-service.ps1 -Bootstrap $binaries['0.3.15'] -Previous $binaries['0.3.19'] -Candidate $candidate.FullName -Setup $setup.FullName

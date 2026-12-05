@@ -175,7 +175,8 @@ pub(super) fn recovery_ready(data_dir: &Path) -> bool {
 }
 
 pub(super) fn configure_recovery(dir: &Path, data: &Path) -> Result<(), String> {
-    let agent = host::open(AGENT_SERVICE, ServiceAccess::CHANGE_CONFIG)?;
+    // ChangeServiceConfig2 also requires SERVICE_START for SC_ACTION_RESTART.
+    let agent = host::open(AGENT_SERVICE, ServiceAccess::CHANGE_CONFIG | ServiceAccess::START)?;
     agent
         .update_failure_actions(ServiceFailureActions {
             reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(86400)),

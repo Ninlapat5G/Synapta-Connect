@@ -1,8 +1,10 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param(
+    [Parameter(Mandatory)][string]$Bootstrap,
     [Parameter(Mandatory)][string]$Previous,
-    [Parameter(Mandatory)][string]$Candidate
+    [Parameter(Mandatory)][string]$Candidate,
+    [Parameter(Mandatory)][string]$Setup
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,9 +40,14 @@ function Wait-Status([string]$Version) {
 
 $candidateVersion = [IO.Path]::GetFileNameWithoutExtension($Candidate) -replace '^SynaptaConnect-v',''
 try {
-    Invoke-Agent $Previous @('install', '--port', '52401', '--discovery-port', '52400', '--local-port', "$port", '--owner', $owner)
+    # v0.3.19 can upgrade a working service but its clean install fails when configuring Recovery.
+    Invoke-Agent $Bootstrap @('install', '--port', '52401', '--discovery-port', '52400', '--local-port', "$port", '--owner', $owner)
+    $initial = Wait-Status '0.3.15'
+    Invoke-Agent $Previous @('upgrade')
     $before = Wait-Status '0.3.19'
-    if (!$before.host_pubkey_fingerprint) { throw 'Missing original host fingerprint' }
+    if (!$before.host_pubkey_fingerprint -or $before.host_pubkey_fingerprint -ne $initial.host_pubkey_fingerprint) {
+        throw 'Bootstrap upgrade did not preserve the host identity'
+    }
     Invoke-Agent $Candidate @('upgrade')
     $after = Wait-Status $candidateVersion
     if ($after.host_pubkey_fingerprint -ne $before.host_pubkey_fingerprint -or $after.agent.mode -ne 'service') {
@@ -54,4 +61,21 @@ try {
 }
 if (Get-Service SynaptaConnect,SynaptaConnectUpdater -ErrorAction SilentlyContinue) {
     throw 'Uninstall left a Windows Service registered'
+}
+
+try {
+    $process = Start-Process -FilePath $Setup -ArgumentList "--install 52401 52400 $port `"$owner`"" -WindowStyle Hidden -PassThru
+    if (!$process.WaitForExit(90000)) {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        throw 'Candidate Setup timed out'
+    }
+    if ($process.ExitCode -ne 0) { throw "Candidate Setup exited with $($process.ExitCode)" }
+    $reinstalled = Wait-Status $candidateVersion
+    $marker = Join-Path $data 'updater-status/service-recovery-v1'
+    if (!(Test-Path -LiteralPath $marker) -or $reinstalled.host_pubkey_fingerprint -ne $before.host_pubkey_fingerprint) {
+        throw 'Setup did not configure Service Recovery or preserve the existing identity'
+    }
+    Write-Output 'Candidate Setup configured Service Recovery and started the Agent.'
+} finally {
+    if (Test-Path -LiteralPath $installed) { Invoke-Agent $Candidate @('uninstall', '--keep-data') }
 }

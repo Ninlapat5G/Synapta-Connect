@@ -1120,10 +1120,12 @@ async fn mdns_and_udp_beacon_announce_only_basic_identity() {
             "host_pubkey_fingerprint",
             "pairing_mode",
             "port",
+            "portable",
             "protocol"
         ]
     );
     assert_eq!(beacon["host_pubkey_fingerprint"], app.host.fingerprint());
+    assert_eq!(beacon["portable"], false);
 
     let found = tokio::task::spawn_blocking(|| {
         let daemon = mdns_sd::ServiceDaemon::new().unwrap();
