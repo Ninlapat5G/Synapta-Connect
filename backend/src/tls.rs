@@ -234,6 +234,40 @@ impl Drop for PreAuthSlot {
     }
 }
 
+/// ช่องที่ connection ถือไว้จนจบ — ไม่ได้อ่านค่า แค่ถือไว้ให้คืนช่องตอน drop
+#[allow(dead_code)]
+enum Seat {
+    Paired(tokio::sync::OwnedSemaphorePermit),
+    Anonymous(PreAuthSlot),
+}
+
+/// หลัง handshake: อุปกรณ์ที่จับคู่แล้วย้ายไปช่องของตัวเอง ส่วนคนไม่มีใบรับรองถือช่อง pre-auth ต่อจนจบ
+///
+/// บั๊กเดิม (เจอบน app01 รุ่น 0.3.19, 2026-12-05): อุปกรณ์ที่จับคู่แล้วได้ช่องใหม่ แต่ช่อง pre-auth ไม่ถูกคืน
+/// (ตัวแปรยังมีชีวิตจนจบ task) connection ค้าง 8 อันจาก IP ของ SynaptaCode (ดู `detect_dead_peers`) ยึดเพดาน
+/// ต่อ IP จนเต็ม แล้ว connection ใหม่จาก IP นั้นถูกตัดเงียบ ๆ: ping/exec ที่บังเอิญได้ socket เดิมยังผ่าน แต่
+/// `info` ที่เปิด 3 connection พร้อมกันพัง SynaptaCode เลยสลับออนไลน์/ออฟไลน์ไปมา ต้องคืนช่องตรงนี้เสมอ
+fn take_seat(pre_slot: PreAuthSlot, paired: bool, slots: &Arc<Semaphore>) -> Option<Seat> {
+    if !paired {
+        return Some(Seat::Anonymous(pre_slot));
+    }
+    drop(pre_slot);
+    slots.clone().try_acquire_owned().ok().map(Seat::Paired)
+}
+
+/// ให้ Windows ส่ง keepalive แล้วปิด connection ที่อีกฝั่งหายไปโดยไม่ได้ปิด (ราว 3 นาที)
+///
+/// เคยเกิดบน app01 (2026-12-05): SynaptaCode รีสตาร์ทหลังอัปเดตผ่าน Radmin VPN แล้ว FIN ไม่มาถึง
+/// connection เก่า 8 อันค้างเป็น Established ฝั่ง agent ฝั่งเดียวไม่มีวันหมด (ฝั่ง client ไม่มีแล้ว)
+fn detect_dead_peers(tcp: &tokio::net::TcpStream) {
+    let probe = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(60))
+        .with_interval(Duration::from_secs(10));
+    if let Err(error) = socket2::SockRef::from(tcp).set_tcp_keepalive(&probe) {
+        tracing::warn!(%error, "ตั้ง TCP keepalive ไม่ได้");
+    }
+}
+
 /// รับ connection TLS แล้วส่งเข้า router — วนจนโปรแกรมปิด
 pub async fn serve(listener: TcpListener, config: Arc<ServerConfig>, router: Router, app: App) {
     let acceptor = TlsAcceptor::from(config);
@@ -251,6 +285,7 @@ pub async fn serve(listener: TcpListener, config: Arc<ServerConfig>, router: Rou
         let Some(pre_slot) = pre_auth.try_enter(peer.ip()) else {
             continue; // IP นี้ (หรือทั้งระบบ) มี connection ที่ยังไม่ยืนยันตัวเต็มแล้ว
         };
+        detect_dead_peers(&tcp);
         let (acceptor, router, app, slots) = (acceptor.clone(), router.clone(), app.clone(), slots.clone());
         tokio::spawn(async move {
             let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await else {
@@ -263,13 +298,8 @@ pub async fn serve(listener: TcpListener, config: Arc<ServerConfig>, router: Rou
                 .and_then(|chain| chain.first())
                 .and_then(ed25519_key)
                 .and_then(|key| app.auth.device_for_key(&key));
-            // อุปกรณ์ที่จับคู่แล้วย้ายไปใช้ช่องของตัวเอง; คนไม่มีใบรับรองถือช่อง pre-auth ต่อไปจนจบ
-            let (_pre_slot, _slot) = match &device {
-                Some(_) => match slots.try_acquire_owned() {
-                    Ok(slot) => (None, Some(slot)),
-                    Err(_) => return,
-                },
-                None => (Some(pre_slot), None),
+            let Some(_seat) = take_seat(pre_slot, device.is_some(), &slots) else {
+                return;
             };
             let router = router
                 .layer(Extension(ClientIdentity(device.clone())))
@@ -315,5 +345,23 @@ mod tests {
         assert!(limiter.try_enter(owner).is_some(), "IP อื่นต้องยังเข้าได้");
         drop(held);
         assert!(limiter.try_enter(attacker).is_some(), "คืนช่องเมื่อ connection จบ");
+    }
+
+    #[test]
+    fn paired_connections_give_back_their_pre_auth_slot() {
+        let limiter = Arc::new(PreAuth::default());
+        let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let client: IpAddr = "10.0.0.3".parse().unwrap();
+        let open: Vec<_> = (0..MAX_PRE_AUTH_PER_IP * 3)
+            .map(|_| take_seat(limiter.try_enter(client).unwrap(), true, &slots).unwrap())
+            .collect();
+        assert!(limiter.try_enter(client).is_some(), "connection ที่จับคู่แล้วต้องไม่กินเพดาน pre-auth");
+        assert_eq!(slots.available_permits(), MAX_CONNECTIONS - open.len());
+
+        let anonymous: Vec<_> = (0..MAX_PRE_AUTH_PER_IP)
+            .map(|_| take_seat(limiter.try_enter(client).unwrap(), false, &slots).unwrap())
+            .collect();
+        assert!(limiter.try_enter(client).is_none(), "คนไม่มีใบรับรองยังถือช่อง pre-auth");
+        drop(anonymous);
     }
 }
