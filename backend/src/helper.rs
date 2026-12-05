@@ -106,7 +106,7 @@ pub async fn session(port: u16, token: &str) -> anyhow::Result<()> {
             .or_else(|_| std::env::var("USER"))
             .unwrap_or_default(),
         session: session_id(),
-        elevated: is_elevated::is_elevated(),
+        elevated: crate::platform::is_elevated(),
         version: env!("CARGO_PKG_VERSION").into(),
     };
     sink.send(Message::Text(json!({"hello": me}).to_string().into()))

@@ -159,7 +159,7 @@ pub fn privilege() -> Res<Privilege> {
     }
     // S-1-5-18 คือ SID ของบัญชี SYSTEM บน Windows
     let is_system = uid.is_some_and(|u| u.to_string() == "S-1-5-18");
-    let level = match (is_system, is_elevated::is_elevated(), cfg!(windows)) {
+    let level = match (is_system, crate::platform::is_elevated(), cfg!(windows)) {
         (true, _, _) => "system",
         (false, true, true) => "administrator",
         (false, true, false) => "root",

@@ -226,6 +226,15 @@ pub fn init() {
     win::init();
 }
 
+pub fn is_elevated() -> bool {
+    #[cfg(windows)]
+    return is_elevated::is_elevated();
+    #[cfg(unix)]
+    return unsafe { libc::geteuid() } == 0;
+    #[cfg(not(any(windows, unix)))]
+    return false;
+}
+
 /// เขียนไฟล์ลับ (host key, local token) ให้อ่านได้เฉพาะเจ้าของ — Unix: 0600, Windows: ACL เฉพาะบัญชีที่รัน/SYSTEM/Administrators
 pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     write_private_for(path, data, &[])

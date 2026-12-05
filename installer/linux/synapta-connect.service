@@ -1,0 +1,20 @@
+[Unit]
+Description=Synapta Connect Agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=synapta-connect
+Group=synapta-connect
+StateDirectory=synapta-connect
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/synapta-connect
+UMask=0077
+ExecStart=/usr/bin/synapta-connect service run
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

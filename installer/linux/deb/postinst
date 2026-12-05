@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    systemd-sysusers synapta-connect.conf
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        if [ -z "${2:-}" ]; then
+            systemctl enable --now synapta-connect.service
+        else
+            systemctl try-restart synapta-connect.service
+        fi
+    fi
+fi

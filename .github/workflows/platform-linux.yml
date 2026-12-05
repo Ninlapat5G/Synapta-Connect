@@ -30,7 +30,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libegl-dev libgbm-dev libxdo-dev libxkbcommon-dev dpkg-dev rpm
+          sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libegl-dev libgbm-dev libxdo-dev libxkbcommon-dev dpkg-dev rpm jq
           rustup update stable
           rustup default stable
           test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
@@ -46,3 +46,23 @@ jobs:
           npm --prefix frontend run build
       - name: Test Agent on native Linux
         run: cargo test --locked --manifest-path backend/Cargo.toml
+      - name: Build Linux packages
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+        run: |
+          cargo build --release --locked --manifest-path backend/Cargo.toml --bin synapta-connect --bin synapta-connect-portable
+          bash installer/linux/build-packages.sh backend/target/release dist/linux deb
+          bash installer/linux/build-packages.sh backend/target/release dist/linux rpm
+          (cd dist/linux && sha256sum --check SHA256SUMS)
+      - name: Exercise installed and Portable artifacts
+        run: |
+          bash installer/linux/smoke-deb.sh dist/linux/*.deb
+          rpm -qpl dist/linux/*.rpm | grep -x /usr/bin/synapta-connect
+          portable="$(mktemp -d)"
+          tar -xzf dist/linux/*.tar.gz -C "$portable"
+          python3 installer/linux/smoke-portable.py "$portable"/SynaptaConnectPortable-*/synapta-connect-portable
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synapta-connect-linux-${{ matrix.arch }}
+          path: dist/linux/
+          if-no-files-found: error

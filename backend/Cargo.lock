@@ -4764,6 +4764,7 @@ dependencies = [
  "if-addrs",
  "image",
  "is_elevated",
+ "libc",
  "mdns-sd",
  "portable-pty",
  "qrcodegen",
