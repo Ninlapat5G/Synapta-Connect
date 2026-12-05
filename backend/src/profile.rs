@@ -1,6 +1,6 @@
 //! สเปกเครื่อง + ระดับสิทธิ์ของโปรเซสที่รัน agent
 
-use crate::{netif, rpc::Res};
+use crate::{config::Mode, netif, rpc::Res};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -29,9 +29,9 @@ pub struct Privilege {
     pub user: String,
 }
 
-pub async fn get(p: Params) -> Res<Value> {
+pub async fn get(p: Params, mode: Mode) -> Res<Value> {
     // sysinfo ต้องวัด CPU สองรอบห่างกันถึงจะได้ค่า usage — ทำใน thread แยกไม่ให้บล็อก runtime
-    let mut profile = tokio::task::spawn_blocking(collect).await??;
+    let mut profile = tokio::task::spawn_blocking(move || collect(mode)).await??;
     if p.include_env {
         profile["env"] = json!(masked_env(std::env::vars()));
     }
@@ -53,7 +53,7 @@ fn masked_env(vars: impl Iterator<Item = (String, String)>) -> BTreeMap<String, 
     .collect()
 }
 
-fn collect() -> Res<Value> {
+fn collect(mode: Mode) -> Res<Value> {
     let mut sys = System::new()?;
     sys.refresh_cpu_all();
     sys.refresh_memory();
@@ -76,7 +76,7 @@ fn collect() -> Res<Value> {
         "network": netif::list(),
         "privilege": privilege()?,
         "agent": {"version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(),
-                  "mode": if is_service_account() { "service" } else { "console" }},
+                  "mode": mode.as_str()},
     }))
 }
 

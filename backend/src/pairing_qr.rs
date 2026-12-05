@@ -4,6 +4,8 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr};
 
+pub(crate) const PIXELS_PER_MODULE: u32 = 4;
+
 #[derive(Serialize)]
 struct Payload<'a> {
     #[serde(rename = "type")]
@@ -41,7 +43,7 @@ pub(crate) fn image(address: Ipv4Addr, port: u16, otp: &OtpInfo, host: &HostIden
     })?;
     let qr = QrCode::encode_text(&text, QrCodeEcc::Medium)?;
     const BORDER: i32 = 4;
-    const SCALE: i32 = 4;
+    const SCALE: i32 = PIXELS_PER_MODULE as i32;
     let pixels = ((qr.size() + 2 * BORDER) * SCALE) as u32;
     Ok(GrayImage::from_fn(pixels, pixels, |x, y| {
         let dark = qr.get_module(x as i32 / SCALE - BORDER, y as i32 / SCALE - BORDER);

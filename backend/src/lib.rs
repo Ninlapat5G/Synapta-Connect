@@ -32,6 +32,9 @@ pub mod platform;
 #[cfg(windows)]
 #[path = "../../portable/src/mod.rs"]
 pub mod portable;
+#[cfg(target_os = "linux")]
+#[path = "../../portable/src/linux.rs"]
+pub mod portable;
 pub mod profile;
 pub mod proof;
 pub mod pty;
@@ -56,10 +59,19 @@ use std::{future::Future, net::SocketAddr};
 
 /// รัน agent จนกว่าจะกด Ctrl+C
 pub async fn run(config: Config) -> anyhow::Result<()> {
-    run_until(config, async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
-    .await
+    run_until(config, shutdown_signal()).await
+}
+
+pub(crate) async fn shutdown_signal() {
+    #[cfg(target_os = "linux")]
+    if let Ok(mut terminate) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        tokio::select! {
+            _ = terminate.recv() => {},
+            _ = tokio::signal::ctrl_c() => {},
+        }
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// รัน agent จนกว่า `shutdown` จะเสร็จ (service ใช้สัญญาณหยุดจาก SCM)
@@ -77,6 +89,7 @@ pub async fn run_until(config: Config, shutdown: impl Future<Output = ()>) -> an
             // service ไม่เปิดโหมดจับคู่เอง (เจ้าของสั่งที่ panel เท่านั้น) และไม่มีใครเห็น console
             tracing::info!(version = env!("CARGO_PKG_VERSION"), host_key = %app.host.fingerprint(), "service เริ่มทำงาน");
             app.updates.ingest_result(); // ผลของการอัปเดตที่เพิ่งจบ (รวมกรณีเพิ่งถูกกู้คืน)
+            #[cfg(windows)]
             tokio::spawn(app.updates.clone().run_scheduler());
             tokio::spawn(app.web_updates.clone().run_scheduler());
             #[cfg(windows)]

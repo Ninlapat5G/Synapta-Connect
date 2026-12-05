@@ -42,7 +42,7 @@ pub async fn dispatch(app: &App, ctx: &Ctx, method: &str, params: Value) -> Res<
     match method {
         "rpc.ping" => Ok(json!({"pong": true})),
 
-        "system.profile" => profile::get(parse(params)?).await,
+        "system.profile" => profile::get(parse(params)?, app.config.mode).await,
         "system.network" => to_value(netif::list()),
 
         // รันด้วยบัญชีไหน (service หรือเจ้าของผ่าน helper) ตัดสินใน run_as.rs

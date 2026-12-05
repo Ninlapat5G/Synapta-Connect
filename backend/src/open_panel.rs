@@ -56,7 +56,7 @@ pub async fn run(
             return Ok(format!("https://{host}:{port}{}#code={code}", crate::panel::PATH));
         }
         let url = format!("http://127.0.0.1:{port}{}#code={code}", crate::panel::PATH);
-        if link_only {
+        if link_only || cfg!(target_os = "linux") {
             return Ok(url);
         }
         open_browser(&url)?;

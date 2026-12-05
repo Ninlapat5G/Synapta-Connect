@@ -295,7 +295,7 @@ async fn status(State(app): State<App>) -> Json<Value> {
         "pairing": app.auth.pairing_report(),
         "agent": {
             "version": env!("CARGO_PKG_VERSION"),
-            "mode": if app.config.mode == crate::config::Mode::Service { "service" } else { "console" },
+            "mode": app.config.mode.as_str(),
             "account": crate::platform::account(),
             "privilege": privilege.as_ref().map(|p| p.level),
             "pid": std::process::id(), "uptime_secs": app.started.elapsed().as_secs(),

@@ -75,7 +75,7 @@ fn run(command: Command) -> i32 {
             synapta_connect::platform::init(); // DPI เหมือน agent: ภาพกับเมาส์ต้องใช้พิกเซลเดียวกัน
             synapta_connect::helper::run().await.map_or(1, |_| 0)
         }),
-        other => windows_only(other),
+        other => platform_command(other),
     }
 }
 
@@ -122,7 +122,7 @@ fn init_console_log() {
 }
 
 #[cfg(windows)]
-fn windows_only(command: Command) -> i32 {
+fn platform_command(command: Command) -> i32 {
     use synapta_connect::winsvc::{self, install};
     match command {
         Command::ServiceRun => winsvc::run_agent_service().map_or_else(service_start_error, |_| 0),
@@ -167,8 +167,44 @@ fn service_start_error(e: windows_service::Error) -> i32 {
     1
 }
 
-#[cfg(not(windows))]
-fn windows_only(_: Command) -> i32 {
+#[cfg(target_os = "linux")]
+fn platform_command(command: Command) -> i32 {
+    use synapta_connect::config::Config;
+    let operation = match command {
+        Command::ServiceRun => {
+            init_console_log();
+            return block_on(async {
+                match synapta_connect::run(Config::for_service()).await {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        eprintln!("Synapta Connect service: {error:#}");
+                        1
+                    }
+                }
+            });
+        }
+        Command::ServiceStart => "start",
+        Command::ServiceStop => "stop",
+        Command::ServiceStatus { json: false } => "status",
+        _ => {
+            eprintln!("จัดการการติดตั้งผ่านแพ็กเกจ .deb หรือ .rpm และตรวจ service ด้วย systemctl");
+            return 2;
+        }
+    };
+    match std::process::Command::new("systemctl")
+        .args([operation, "synapta-connect.service"])
+        .status()
+    {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(error) => {
+            eprintln!("systemctl: {error}");
+            1
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn platform_command(_: Command) -> i32 {
     eprintln!("คำสั่งนี้ใช้ได้เฉพาะ Windows");
     2
 }

@@ -46,6 +46,16 @@ pub enum Mode {
     Portable,
 }
 
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Console => "console",
+            Self::Service => "service",
+            Self::Portable => "portable",
+        }
+    }
+}
+
 pub const PORTABLE_DISCOVERY_PORT: u16 = 52403;
 
 #[derive(Clone, Debug)]
@@ -122,8 +132,13 @@ impl Default for Config {
 
 fn default_data_dir() -> PathBuf {
     // Windows: %LOCALAPPDATA% (ของ SYSTEM คือ systemprofile), Unix: ~/.local/share
-    let base = std::env::var_os("LOCALAPPDATA")
+    #[cfg(windows)]
+    let configured = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let configured = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
+        .filter(|p| p.is_absolute());
+    let base = configured
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("SynaptaConnect")
@@ -131,8 +146,11 @@ fn default_data_dir() -> PathBuf {
 
 /// ข้อมูลของ service (ProgramData) — ตัวติดตั้ง, panel และ service ต้องเห็นที่เดียวกัน
 pub fn service_data_dir() -> PathBuf {
-    std::env::var_os("ProgramData")
+    #[cfg(windows)]
+    return std::env::var_os("ProgramData")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
-        .join("SynaptaConnect")
+        .join("SynaptaConnect");
+    #[cfg(not(windows))]
+    return PathBuf::from("/var/lib/synapta-connect");
 }
