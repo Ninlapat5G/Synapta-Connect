@@ -14,6 +14,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,23 +29,32 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend
+          cache-on-failure: true
       - name: Build the Windows Agent, Desktop panel, Setup and Portable
         shell: powershell
         run: ./scripts/build-release.ps1 -Component Backend
       - name: Test Agent and pairing
         run: cargo test --locked --manifest-path backend/Cargo.toml
-      - name: Exercise a clean service install and Setup upgrade
-        shell: powershell
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $prior = Join-Path $env:RUNNER_TEMP 'synapta-connect-0319'
-          gh release download v0.3.19 --dir $prior --pattern SynaptaConnectSetup-v0.3.19.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to download the prior Setup' }
-          $setup = Get-ChildItem -Path dist/release/backend/v*/SynaptaConnectSetup-*.exe | Select-Object -First 1
-          ./installer/windows/smoke-service.ps1 -Previous (Join-Path $prior 'SynaptaConnectSetup-v0.3.19.exe') -Candidate $setup.FullName
       - uses: actions/upload-artifact@v4
         with:
           name: synapta-connect-windows-x64
           path: dist/release/backend/
           if-no-files-found: error
+      - name: Exercise Agent installation and service upgrade
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $prior = Join-Path $env:RUNNER_TEMP 'synapta-connect-0319'
+          gh release download v0.3.19 --dir $prior --pattern 'SynaptaConnect-v0.3.19.exe' --pattern 'manifest.json'
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to download the prior Windows Agent' }
+          $previous = Join-Path $prior 'SynaptaConnect-v0.3.19.exe'
+          $manifest = Get-Content -Raw (Join-Path $prior 'manifest.json') | ConvertFrom-Json
+          if ((Get-FileHash $previous -Algorithm SHA256).Hash -ne $manifest.sha256 -or (Get-Item $previous).Length -ne $manifest.size) {
+            throw 'The previous release differs from its published manifest'
+          }
+          $setup = Get-ChildItem -Path dist/release/backend/v*/SynaptaConnectSetup-*.exe | Select-Object -First 1
+          $verify = Start-Process -FilePath $setup.FullName -ArgumentList '--verify-payload' -WindowStyle Hidden -Wait -PassThru
+          if ($verify.ExitCode -ne 0) { throw 'Setup embedded payload verification failed' }
+          $candidate = Get-ChildItem -Path dist/release/backend/v*/SynaptaConnect-v*.exe | Select-Object -First 1
+          ./installer/windows/smoke-service.ps1 -Previous $previous -Candidate $candidate.FullName
