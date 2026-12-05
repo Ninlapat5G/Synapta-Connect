@@ -90,7 +90,7 @@ fn allowed(method: &str, path: &str) -> bool {
     };
     match (method, path) {
         ("GET", "health" | "status" | "update" | "web-update" | "network" | "screen-input")
-        | ("PUT", "update/settings" | "screen-input" | "network")
+        | ("PUT", "update/settings" | "screen-input" | "network" | "commands")
         | (
             "POST",
             "pairing/open"
@@ -169,12 +169,16 @@ fn create(name: &str, first: bool) -> io::Result<NamedPipeServer> {
     server
 }
 
+fn rejected() -> Reply {
+    Reply {
+        status: 403,
+        data: serde_json::json!({"error": {"message": "คำสั่งนี้ใช้จาก Desktop ไม่ได้"}}),
+    }
+}
+
 async fn dispatch(router: Router, token: &str, call: Call) -> io::Result<Reply> {
     if !allowed(&call.method, &call.path) {
-        return Ok(Reply {
-            status: 403,
-            data: serde_json::json!({"error": {"message": "คำสั่งนี้ใช้จาก Desktop ไม่ได้"}}),
-        });
+        return Ok(rejected());
     }
     if call.method != "GET" {
         tracing::info!(method = %call.method, path = %call.path, "Desktop control request");
@@ -292,8 +296,10 @@ async fn open(name: &str) -> io::Result<NamedPipeClient> {
 }
 
 pub async fn request(method: String, path: String, body: Option<Value>) -> io::Result<Reply> {
+    // ตอบเป็น 403 แบบเดียวกับฝั่ง Agent: ถ้าส่งเป็น Err หน้า panel จะเข้าใจว่าเชื่อมต่อไม่ได้ แล้วแสดง
+    // "ยังยืนยันผลไม่ได้" แทนสาเหตุจริง (เคยเกิดกับสวิตช์การรันคำสั่งตอน PUT commands ยังไม่อยู่ในรายการ)
     if !allowed(&method, &path) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "คำสั่งนี้ใช้จาก Desktop ไม่ได้"));
+        return Ok(rejected());
     }
     let token = tokio::fs::read_to_string(service_data_dir().join("local_token")).await?;
     let token = token.trim();
@@ -324,6 +330,8 @@ mod tests {
     #[test]
     fn rejects_non_panel_paths_and_binds_messages_to_the_connection() {
         assert!(allowed("POST", "/api/v1/local/devices/sc-a123/revoke"));
+        assert!(allowed("PUT", "/api/v1/local/commands"));
+        assert!(!allowed("POST", "/api/v1/local/commands"));
         assert!(!allowed("POST", "/api/v1/local/devices/../revoke"));
         assert!(!allowed("GET", "/api/v1/local/status?extra=1"));
         assert!(!allowed("POST", "/v1/terminal.exec"));
@@ -332,6 +340,14 @@ mod tests {
         assert!(frame.verify("token", REQUEST, "connection-a").is_ok());
         assert!(frame.verify("token", REQUEST, "connection-b").is_err());
         assert!(frame.verify("token", RESPONSE, "connection-a").is_err());
+    }
+
+    // panel ต้องได้ 403 พร้อมสาเหตุ ไม่ใช่ error ที่ดูเหมือนเชื่อมต่อ Agent ไม่ได้
+    #[tokio::test]
+    async fn blocked_desktop_call_reports_the_reason() {
+        let reply = request("POST".into(), "/api/v1/local/commands".into(), None).await.unwrap();
+        assert_eq!(reply.status, 403);
+        assert_eq!(reply.data["error"]["message"], "คำสั่งนี้ใช้จาก Desktop ไม่ได้");
     }
 
     #[tokio::test]
