@@ -20,6 +20,9 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    env:
+      # The release-tool integration test packages an actual debug Agent.
+      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -39,7 +42,7 @@ jobs:
           path: |
             ~/.cargo/registry
             backend/target
-          key: linux-${{ matrix.arch }}-${{ hashFiles('backend/Cargo.lock') }}
+          key: linux-${{ matrix.arch }}-${{ hashFiles('backend/Cargo.lock', '.github/workflows/platform-linux.yml') }}
       - name: Build embedded Web Panel
         run: |
           npm --prefix frontend ci --no-audit --no-fund
