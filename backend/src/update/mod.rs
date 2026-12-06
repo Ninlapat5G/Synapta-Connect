@@ -22,7 +22,7 @@ use error::UpdateError;
 use history::{Entry, History};
 use installer::{Request, UpdateResult};
 use serde_json::{Value, json};
-use source::Source;
+use source::{Release, Source};
 use state::{Available, MAX_ATTEMPTS, Pending, StateFile, UpdateState};
 use std::{
     path::PathBuf,
@@ -251,7 +251,7 @@ impl UpdateManager {
         let outcome = self.fetch_verified().await;
         let current = self.env.current;
         match outcome {
-            Ok((m, _, _)) => {
+            Ok((m, _, _, _)) => {
                 let newer = m.version() > current;
                 let was_known = self
                     .state
@@ -360,21 +360,24 @@ impl UpdateManager {
         self.set_activity(None);
     }
 
-    async fn fetch_verified(&self) -> Result<(manifest::Manifest, Vec<u8>, String), UpdateError> {
-        let source = self.source()?;
-        let fetched = source.fetch_manifest().await?;
+    /// Manifest and signature from one pinned release; `stage` downloads the exe from the same release.
+    async fn fetch_verified(&self) -> Result<(manifest::Manifest, Vec<u8>, String, Release), UpdateError> {
+        let release = self.source()?.resolve().await?;
+        let fetched = release.fetch_manifest().await?;
         let pubkey = self.env.pubkey.expect("source() ตรวจแล้ว");
         let m = manifest::verify(&fetched.manifest, &fetched.signature, &pubkey)?;
-        Ok((m, fetched.manifest, fetched.signature))
+        Ok((m, fetched.manifest, fetched.signature, release))
     }
 
     /// ขั้นดาวน์โหลด+ตรวจ+วางใน staging+เรียกตัวติดตั้ง
     async fn stage(&self, version: &str) -> Result<(), UpdateError> {
-        let (m, manifest_bytes, signature) = self.fetch_verified().await?;
+        let (m, manifest_bytes, signature, release) = self.fetch_verified().await?;
         if m.version != version {
+            // The latest release moved since the check (a new release, or GitHub still serving the old one).
+            // Not permanent: the next check sees the settled release.
             return Err(UpdateError::new(
                 "check",
-                "manifest_invalid",
+                "release_changed",
                 "release ล่าสุดเปลี่ยนรุ่นระหว่างทาง — ตรวจอัปเดตใหม่",
             ));
         }
@@ -391,7 +394,7 @@ impl UpdateManager {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(io_err)?;
         let package = dir.join("package.exe");
-        self.source()?.download(&m.asset, &package, m.size).await?;
+        release.download(&m.asset, &package, m.size).await?;
 
         self.set_activity(Some("verifying"));
         let (size, digest) = installer::hash_file(&package).map_err(io_err)?;

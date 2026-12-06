@@ -27,6 +27,23 @@ pub enum Source {
     Dir(PathBuf),
 }
 
+/// One release, pinned. Every file of one check or install must come from the same release.
+///
+/// Bug fixed in v0.3.23: each file used to ask GitHub `releases/latest` on its own. Right after a release
+/// was published those answers flipped between the old and the new release (assets still uploading, API
+/// cache), so the agent paired one release's manifest with another's signature and reported
+/// `signature_invalid` — a permanent error that also stopped auto update for that version. Resolve once.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Release(Files);
+
+#[derive(Debug, Clone, PartialEq)]
+enum Files {
+    Dir(PathBuf),
+    Https(String),
+    /// file name → download URL, from a single `releases/latest` answer
+    GitHub(HashMap<String, String>),
+}
+
 pub struct Fetched {
     pub manifest: Vec<u8>,
     pub signature: String,
@@ -84,6 +101,30 @@ impl Source {
         }
     }
 
+    /// Pin the release to read from: GitHub asks `releases/latest` once, other sources are fixed folders.
+    pub async fn resolve(&self) -> Result<Release, UpdateError> {
+        Ok(Release(match self {
+            Source::Dir(dir) => Files::Dir(dir.clone()),
+            Source::Https(base) => Files::Https(base.clone()),
+            Source::GitHub { owner, repo } => {
+                let api = format!("https://api.github.com/repos/{owner}/{repo}/releases/latest");
+                let release: Value = http_client(Duration::from_secs(30))?
+                    .get(api)
+                    .header("Accept", "application/vnd.github+json")
+                    .send()
+                    .await
+                    .and_then(|r| r.error_for_status())
+                    .map_err(|e| unreachable("check", format!("ไม่พบ release ล่าสุดของ {owner}/{repo}: {e}")))?
+                    .json()
+                    .await
+                    .map_err(|e| unreachable("check", format!("คำตอบจาก GitHub อ่านไม่ได้: {e}")))?;
+                Files::GitHub(github_assets(&release, owner, repo))
+            }
+        }))
+    }
+}
+
+impl Release {
     pub async fn fetch_manifest(&self) -> Result<Fetched, UpdateError> {
         let manifest = self.fetch_small(MANIFEST_FILE).await?;
         let signature = self.fetch_small(SIGNATURE_FILE).await?;
@@ -94,8 +135,8 @@ impl Source {
     /// ดาวน์โหลดตัวติดตั้งลง `dest` (ไม่เกิน `max_bytes`) — ไม่เชื่อ Content-Length; นับไบต์จริงที่รับ
     pub async fn download(&self, name: &str, dest: &Path, max_bytes: u64) -> Result<(), UpdateError> {
         let fail = |m: String| UpdateError::new("download", "download_failed", m);
-        match self {
-            Source::Dir(dir) => {
+        match &self.0 {
+            Files::Dir(dir) => {
                 let from = dir.join(name);
                 let source = std::fs::File::open(&from).map_err(|e| fail(format!("ไม่พบ {name}: {e}")))?;
                 if source.metadata().map_err(|e| fail(e.to_string()))?.len() > max_bytes {
@@ -110,7 +151,7 @@ impl Source {
                 Ok(())
             }
             _ => {
-                let url = self.url_of(name).await?;
+                let url = self.url_of(name)?;
                 let mut res = http_client(Duration::from_secs(900))?
                     .get(url)
                     .send()
@@ -140,7 +181,7 @@ impl Source {
     }
 
     pub async fn fetch_small(&self, name: &str) -> Result<Vec<u8>, UpdateError> {
-        if let Source::Dir(dir) = self {
+        if let Files::Dir(dir) = &self.0 {
             let path = dir.join(name);
             let mut bytes = Vec::new();
             std::fs::File::open(&path)
@@ -152,7 +193,7 @@ impl Source {
                 Ok(bytes)
             };
         }
-        let url = self.url_of(name).await?;
+        let url = self.url_of(name)?;
         let mut res = http_client(Duration::from_secs(30))?
             .get(url)
             .send()
@@ -174,26 +215,15 @@ impl Source {
     }
 
     /// URL ของไฟล์ในแหล่งที่เป็นเครือข่าย
-    async fn url_of(&self, name: &str) -> Result<String, UpdateError> {
-        match self {
-            Source::Https(base) => Ok(format!("{base}{name}")),
-            Source::GitHub { owner, repo } => {
-                let api = format!("https://api.github.com/repos/{owner}/{repo}/releases/latest");
-                let release: Value = http_client(Duration::from_secs(30))?
-                    .get(api)
-                    .header("Accept", "application/vnd.github+json")
-                    .send()
-                    .await
-                    .and_then(|r| r.error_for_status())
-                    .map_err(|e| unreachable("check", format!("ไม่พบ release ล่าสุดของ {owner}/{repo}: {e}")))?
-                    .json()
-                    .await
-                    .map_err(|e| unreachable("check", format!("คำตอบจาก GitHub อ่านไม่ได้: {e}")))?;
-                github_assets(&release, owner, repo)
-                    .remove(name)
-                    .ok_or_else(|| unreachable("check", format!("release ล่าสุดไม่มีไฟล์ {name}")))
-            }
-            Source::Dir(_) => unreachable!("dir ไม่ใช้ URL"),
+    fn url_of(&self, name: &str) -> Result<String, UpdateError> {
+        match &self.0 {
+            Files::Https(base) => Ok(format!("{base}{name}")),
+            // A release still uploading lacks files: report it as unreachable, which is retried, not as bad data
+            Files::GitHub(assets) => assets
+                .get(name)
+                .cloned()
+                .ok_or_else(|| unreachable("check", format!("release ล่าสุดไม่มีไฟล์ {name}"))),
+            Files::Dir(_) => unreachable!("dir ไม่ใช้ URL"),
         }
     }
 }
@@ -289,11 +319,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_pinned_github_release_serves_every_file_from_itself_and_retries_missing_ones() {
+        let release = json!({"draft": false, "prerelease": false, "assets": [
+            {"name": "manifest.json", "browser_download_url": "https://github.com/me/repo/releases/download/v2/manifest.json"},
+            {"name": "manifest.json.sig", "browser_download_url": "https://github.com/me/repo/releases/download/v2/manifest.json.sig"},
+        ]});
+        let pinned = Release(Files::GitHub(github_assets(&release, "me", "repo")));
+        assert_eq!(
+            pinned.url_of(SIGNATURE_FILE).unwrap(),
+            "https://github.com/me/repo/releases/download/v2/manifest.json.sig"
+        );
+        // the exe of a release that is still uploading: a retryable error, never a verification failure
+        let missing = pinned.url_of("SynaptaConnect-v2.exe").unwrap_err();
+        assert_eq!(missing.code, "source_unreachable");
+        assert!(!missing.is_permanent());
+    }
+
     #[tokio::test]
     async fn dir_source_fetches_manifest_and_asset_and_reports_missing_files() {
         let dir = std::env::temp_dir().join(format!("synapta-src-{}", crate::hex::random_id(4)));
         std::fs::create_dir_all(&dir).unwrap();
-        let src = Source::Dir(dir.clone());
+        let src = Source::Dir(dir.clone()).resolve().await.unwrap();
         assert_eq!(src.fetch_manifest().await.err().unwrap().code, "source_unreachable");
 
         std::fs::write(dir.join(MANIFEST_FILE), b"{}").unwrap();

@@ -2,7 +2,7 @@ use super::{
     Refused,
     error::UpdateError,
     history::{Entry, History},
-    source::Source,
+    source::{Release, Source},
     version::Version,
     web_package::{self as package, BASELINE, Bundle, Manifest},
 };
@@ -49,6 +49,8 @@ struct Available {
     info: Manifest,
     signed: Candidate,
     source: Source,
+    /// the release the manifest came from; the package is downloaded from it too (see source::Release)
+    release: Release,
 }
 
 #[derive(Default)]
@@ -274,8 +276,9 @@ impl WebUpdater {
 
     async fn fetch(&self) -> Result<Option<Available>, UpdateError> {
         let source = self.source()?;
-        let bytes = source.fetch_small(package::MANIFEST).await?;
-        let signature = source.fetch_small(package::SIGNATURE).await?;
+        let release = source.resolve().await?;
+        let bytes = release.fetch_small(package::MANIFEST).await?;
+        let signature = release.fetch_small(package::SIGNATURE).await?;
         let signature = String::from_utf8(signature)
             .map_err(|_| UpdateError::new("verify", "signature_invalid", "ลายเซ็นเว็บผิดรูป"))?;
         let info = Manifest::verify(&bytes, &signature, &self.key.expect("checked source"))?;
@@ -297,6 +300,7 @@ impl WebUpdater {
                 signature,
             },
             source,
+            release,
         }))
     }
 
@@ -332,7 +336,7 @@ impl WebUpdater {
         std::fs::create_dir_all(&self.dir).map_err(save_error)?;
         let download = self.dir.join("download.tmp");
         let fetched = available
-            .source
+            .release
             .download(&info.asset, &download, info.size)
             .await
             .and_then(|_| package::read_bounded(&download, info.size).map_err(save_error));

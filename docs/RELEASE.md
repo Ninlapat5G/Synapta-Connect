@@ -98,8 +98,17 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
 2. Build และเซ็นด้วย scripts/build-release.ps1 ตามหัวข้อด้านบน
 3. cargo test --locked จาก backend/
 4. จัดเตรียมชุดทดสอบ แล้วทดสอบอัปเดตจากรุ่นก่อนบนเครื่องทดสอบ
-5. เผยแพร่ชุดไฟล์ของแต่ละส่วนตามตารางด้านบน
+5. เผยแพร่ชุดไฟล์ของแต่ละส่วนตามตารางด้านบน — บน GitHub สร้างเป็น draft ก่อนเสมอ แล้วค่อยเปิด
 ```
+
+GitHub: สร้าง release เป็น **draft** แนบไฟล์ให้ครบ แล้วค่อยเผยแพร่ (`--target` ต้องเป็น SHA เต็ม)
+
+```bash
+gh release create vX.Y.Z --draft --target <SHA เต็ม> --title "Synapta Connect vX.Y.Z" --notes-file notes.md <ไฟล์ทั้งหมด> < /dev/null
+gh release edit vX.Y.Z --draft=false --latest
+```
+
+ห้ามสร้าง release ที่เผยแพร่ทันทีแล้วอัปโหลดไฟล์ตามหลัง เพราะเครื่องที่กดตรวจอัปเดตระหว่างนั้นจะเห็น release ที่ไฟล์ยังขึ้นไม่ครบ Agent ก่อน v0.3.23 ถาม `releases/latest` ทีละไฟล์ จึงเคยได้ manifest ของรุ่นหนึ่งคู่กับลายเซ็นของอีกรุ่น แล้วขึ้น `signature_invalid` (เกิดจริงตอนปล่อย v0.3.22) draft จะไม่ปรากฏใน `releases/latest` จนกว่าจะเผยแพร่ ซึ่งตอนนั้นไฟล์ครบแล้ว ตั้งแต่ v0.3.23 Agent ดึงไฟล์ทุกไฟล์จาก release เดียวกันในแต่ละรอบ แต่เครื่องที่ยังใช้รุ่นเก่าต้องพึ่งขั้นตอน draft นี้
 
 ผู้ใช้ที่ติดตั้งครั้งแรกดาวน์โหลด `SynaptaConnect-vX.Y.Z.exe` จากหน้า Release แล้วรัน `SynaptaConnect-vX.Y.Z.exe install` (Administrator)
 
