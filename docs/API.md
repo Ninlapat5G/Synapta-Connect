@@ -273,6 +273,11 @@ result: `{"format","mime","width","height","origin_x","origin_y","scale","data_b
 **แปลงพิกัดภาพ → เมาส์** (สำคัญสำหรับ AI ที่ดูภาพแล้วสั่งคลิก): `screen_x = origin_x + pixel_x * scale`, `screen_y = origin_y + pixel_y * scale`
 แล้วส่งให้ `input.*` — ภาพ, `screen.list` และ `input.*` ใช้ระบบพิกเซลจริงของ virtual desktop เหมือนกันหมด (แม้ Windows ตั้ง scale 125%)
 
+**Linux Wayland** (labwc, sway, Wayfire — compositor ที่มี wlr-screencopy): จับภาพได้ทีละจอ ไม่มีรายหน้าต่าง
+(`screen.list` ได้ `"windows": []` กับ `"windows_supported": false` และ `window_*` ตอบ `-32001`) · `id` ของจอคิดจากชื่อ connector
+(เช่น `HDMI-A-1`) จึงคงที่ข้ามการเชื่อมต่อ · `x`/`y`/`width`/`height` และ `origin_*` เป็นพิกัด logical ของ Wayland (ภาพเป็นพิกเซลจริง ดูสัดส่วนที่ `scale`)
+· จอดับหรือพักหน้าจออยู่ = `-32004` ภายใน 12 วินาที · GNOME/KDE Wayland ยังใช้ทาง xcap ผ่าน XWayland เหมือนเดิม
+
 เคล็ดลับ Vision Model: `webp`/`png` เป็น lossless (จอ 1080p ประมาณ 2–4 MB) — ใช้ `{"format":"jpeg","max_width":1280}` (ประมาณ 100 KB)
 
 **ถ่ายทอดสด (คนดู)**: `GET /api/v1/screen/stream?fps=5&max_width=1280&quality=60[&monitor=…|&window_title=…]` →

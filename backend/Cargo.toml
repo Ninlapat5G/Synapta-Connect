@@ -66,3 +66,8 @@ windows-service = "0.8.1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# จับภาพบน Wayland (screen/wayland.rs) — รุ่นเดียวกับที่ xcap ดึงมาอยู่แล้ว จึงไม่เพิ่ม library ของระบบ
+[target.'cfg(target_os = "linux")'.dependencies]
+libwayshot-xcap = "0.3.3"
+wayland-client = "0.31.15"
+

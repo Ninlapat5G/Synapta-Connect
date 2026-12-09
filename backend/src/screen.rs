@@ -2,6 +2,11 @@
 //!
 //! พิกัด: ภาพที่ส่งออกอาจถูกย่อ (max_width) — ผลลัพธ์บอก origin_x/origin_y และ scale ไว้ให้แปลงกลับ:
 //!   screen_x = origin_x + pixel_x * scale   (ใช้กับ input.* ซึ่งรับพิกัดของ virtual desktop)
+//!
+//! ที่มาของภาพเลือกที่ `Source::open` ที่เดียว: xcap (Windows, X11) หรือ wlr-screencopy (Wayland, ดู screen/wayland.rs)
+
+#[cfg(target_os = "linux")]
+mod wayland;
 
 use crate::rpc::{Res, RpcError};
 use axum::body::Body;
@@ -44,15 +49,74 @@ pub struct CaptureParams {
     pub fps: Option<u32>,
 }
 
+impl CaptureParams {
+    fn by_window(&self) -> bool {
+        self.window_id.is_some() || self.window_pid.is_some() || self.window_title.is_some()
+    }
+}
+
 struct Frame {
     image: RgbaImage,
     origin: (i32, i32),
-    source_width: u32,
+    /// ความกว้างของภาพในหน่วยพิกัดเดียวกับ origin ใช้คิด scale (xcap = พิกเซลภาพ, Wayland = logical)
+    coord_width: u32,
 }
 
-fn capture(p: &CaptureParams) -> Res<Frame> {
-    let by_window = p.window_id.is_some() || p.window_pid.is_some() || p.window_title.is_some();
-    let (image, origin) = if by_window {
+/// ที่มาของภาพ เปิดครั้งเดียวต่อ list/snapshot และต่อหนึ่ง stream (stream ใช้การเชื่อมต่อ Wayland เดิมทุกเฟรม)
+enum Source {
+    Xcap,
+    #[cfg(target_os = "linux")]
+    Wayland(wayland::Session),
+}
+
+impl Source {
+    #[cfg(not(target_os = "linux"))]
+    fn open() -> Res<Source> {
+        Ok(Source::Xcap)
+    }
+
+    /// Wayland ที่มี wlr-screencopy (labwc, sway) ใช้ของเราเอง ที่เหลือ (X11, GNOME/KDE ที่มี XWayland) ใช้ xcap ตามเดิม
+    #[cfg(target_os = "linux")]
+    fn open() -> Res<Source> {
+        let has_x11 = std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty());
+        let unavailable = |why: String| RpcError::new(crate::display::SCREEN_INPUT_UNAVAILABLE, why);
+        match wayland::socket(has_x11) {
+            Some(socket) => match wayland::Session::connect(&socket)? {
+                wayland::Open::Ready(session) => Ok(Source::Wayland(session)),
+                wayland::Open::Unsupported(_) if has_x11 => Ok(Source::Xcap),
+                wayland::Open::Unsupported(missing) => Err(unavailable(format!(
+                    "จับภาพไม่ได้: compositor นี้ไม่มี {missing} และไม่มี X11 (DISPLAY) ให้ถอยไปใช้"
+                ))),
+            },
+            None if has_x11 => Ok(Source::Xcap),
+            None => Err(unavailable(
+                "จับภาพไม่ได้: ไม่พบหน้าจอของผู้ใช้ — ล็อกอินเข้าหน้าจอเครื่องก่อน แล้วเปิด Portable จาก terminal บนหน้าจอ \
+                 (ถ้าเปิดผ่าน SSH ใน session X11 ให้ตั้ง DISPLAY=:0)"
+                    .into(),
+            )),
+        }
+    }
+
+    fn capture(&self, p: &CaptureParams) -> Res<Frame> {
+        let frame = match self {
+            Source::Xcap => capture_xcap(p)?,
+            #[cfg(target_os = "linux")]
+            Source::Wayland(session) => session.capture(p)?,
+        };
+        Ok(shrink(frame, p.max_width))
+    }
+
+    fn list(&self) -> Res<Value> {
+        match self {
+            Source::Xcap => list_xcap(),
+            #[cfg(target_os = "linux")]
+            Source::Wayland(session) => Ok(session.list()),
+        }
+    }
+}
+
+fn capture_xcap(p: &CaptureParams) -> Res<Frame> {
+    let (image, origin) = if p.by_window() {
         let title = p.window_title.as_ref().map(|t| t.to_lowercase());
         let window = Window::all()?
             .into_iter()
@@ -79,19 +143,25 @@ fn capture(p: &CaptureParams) -> Res<Frame> {
         .ok_or_else(|| RpcError::invalid("ไม่พบจอที่ระบุ"))?;
         (monitor.capture_image()?, (monitor.x()?, monitor.y()?))
     };
-    let source_width = image.width();
-    let image = match p.max_width {
-        Some(w) if w > 0 && w < source_width => {
-            let h = (image.height() as u64 * w as u64 / source_width as u64).max(1) as u32;
-            image::imageops::resize(&image, w, h, FilterType::Triangle)
-        }
-        _ => image,
-    };
     Ok(Frame {
+        coord_width: image.width(),
         image,
         origin,
-        source_width,
     })
+}
+
+fn shrink(frame: Frame, max_width: Option<u32>) -> Frame {
+    let (width, height) = frame.image.dimensions();
+    match max_width {
+        Some(w) if w > 0 && w < width => {
+            let h = (height as u64 * w as u64 / width as u64).max(1) as u32;
+            Frame {
+                image: image::imageops::resize(&frame.image, w, h, FilterType::Triangle),
+                ..frame
+            }
+        }
+        _ => frame,
+    }
 }
 
 fn encode(img: &RgbaImage, format: Format, quality: Option<u8>) -> Res<Vec<u8>> {
@@ -115,8 +185,8 @@ fn encode(img: &RgbaImage, format: Format, quality: Option<u8>) -> Res<Vec<u8>> 
 }
 
 pub async fn snapshot(p: CaptureParams) -> Res<Value> {
-    tokio::task::spawn_blocking(move || {
-        let frame = capture(&p)?;
+    bounded(tokio::task::spawn_blocking(move || {
+        let frame = Source::open()?.capture(&p)?;
         let (width, height) = frame.image.dimensions();
         let bytes = encode(&frame.image, p.format, p.quality)?;
         let mime = match p.format {
@@ -127,11 +197,30 @@ pub async fn snapshot(p: CaptureParams) -> Res<Value> {
         Ok(
             json!({"format": p.format_name(), "mime": mime, "width": width, "height": height,
                   "origin_x": frame.origin.0, "origin_y": frame.origin.1,
-                  "scale": frame.source_width as f64 / width as f64,
+                  "scale": frame.coord_width as f64 / width as f64,
                   "data_b64": B64.encode(bytes)}),
         )
-    })
-    .await?
+    }))
+    .await
+}
+
+/// wlr-screencopy รอเฟรมถัดไปไม่มีกำหนดเมื่อจอดับ (DPMS/พักหน้าจอ) — ตอบ error แทนการค้าง
+/// ต่ำกว่าเพดาน 15 วินาทีของ SynaptaCode เหมือน HELPER_TIMEOUT ใน display.rs (thread ที่ค้างจบเองเมื่อจอกลับมา)
+#[cfg(target_os = "linux")]
+async fn bounded(job: tokio::task::JoinHandle<Res<Value>>) -> Res<Value> {
+    const CAPTURE_TIMEOUT: Duration = Duration::from_secs(12);
+    let finished = tokio::time::timeout(CAPTURE_TIMEOUT, job).await.map_err(|_| {
+        RpcError::new(
+            crate::display::SCREEN_INPUT_UNAVAILABLE,
+            "จับภาพไม่เสร็จใน 12 วินาที — จอดับหรือพักหน้าจออยู่หรือเปล่า",
+        )
+    })?;
+    finished?
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn bounded(job: tokio::task::JoinHandle<Res<Value>>) -> Res<Value> {
+    job.await?
 }
 
 impl CaptureParams {
@@ -145,6 +234,10 @@ impl CaptureParams {
 }
 
 pub fn list() -> Res<Value> {
+    Source::open()?.list()
+}
+
+fn list_xcap() -> Res<Value> {
     let monitors: Vec<Value> = Monitor::all()?
         .iter()
         .map(|m| {
@@ -172,7 +265,8 @@ pub fn mjpeg_body(
     permit: tokio::sync::OwnedSemaphorePermit,
     keep_going: impl Fn() -> bool + Send + 'static,
 ) -> Res<Body> {
-    capture(&p)?; // ลองจับหนึ่งรอบก่อน เพื่อให้เป้าหมายผิดตอบเป็น error ปกติ ไม่ใช่ stream ว่าง
+    let source = Source::open()?;
+    source.capture(&p)?; // ลองจับหนึ่งรอบก่อน เพื่อให้เป้าหมายผิดตอบเป็น error ปกติ ไม่ใช่ stream ว่าง
     let interval = Duration::from_secs_f64(1.0 / p.fps.unwrap_or(5).clamp(1, MAX_FPS) as f64);
     let p = CaptureParams {
         max_width: p.max_width.or(Some(1280)),
@@ -183,7 +277,7 @@ pub fn mjpeg_body(
         let _permit = permit;
         while keep_going() {
             let started = Instant::now();
-            let Ok(frame) = capture(&p) else { break };
+            let Ok(frame) = source.capture(&p) else { break };
             let Ok(jpeg) = encode(&frame.image, Format::Jpeg, p.quality.or(Some(60))) else {
                 break;
             };

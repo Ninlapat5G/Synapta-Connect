@@ -2,7 +2,7 @@ name: Linux platform
 
 on:
   push:
-    branches: [platform/linux]
+    branches: [platform/linux, platform/linux-wayland]
   workflow_dispatch:
 
 permissions:
