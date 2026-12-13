@@ -72,6 +72,10 @@ fn run(command: Command) -> i32 {
             })
         }
         Command::Helper => block_on(async {
+            // HKLM\...\Run starts the helper at logon, and Windows gives this console exe its own console window,
+            // which then sat empty on the owner's desktop for the whole session. Detach it straight away.
+            #[cfg(windows)]
+            detach_private_console();
             synapta_connect::platform::init(); // DPI เหมือน agent: ภาพกับเมาส์ต้องใช้พิกเซลเดียวกัน
             synapta_connect::helper::run().await.map_or(1, |_| 0)
         }),
@@ -103,10 +107,20 @@ fn launch_desktop() -> i32 {
 }
 
 /// Windows created this console just for us (Explorer or a shortcut), rather than a terminal we run inside.
-#[cfg(all(windows, feature = "desktop"))]
+#[cfg(windows)]
 fn owns_console() -> bool {
     use windows::Win32::System::Console::GetConsoleProcessList;
     unsafe { GetConsoleProcessList(&mut [0; 2]) == 1 }
+}
+
+/// Close the console window Windows opened just for us; a parent terminal we run inside is left alone.
+#[cfg(windows)]
+fn detach_private_console() {
+    if owns_console() {
+        unsafe {
+            let _ = windows::Win32::System::Console::FreeConsole();
+        }
+    }
 }
 
 fn block_on(future: impl std::future::Future<Output = i32>) -> i32 {

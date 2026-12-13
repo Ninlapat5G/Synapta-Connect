@@ -52,14 +52,8 @@ async fn open_web() -> Result<(), String> {
 }
 
 pub fn run() -> tauri::Result<()> {
-    use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
-
-    // Leave a parent terminal alone and detach the private console created by a shortcut.
-    if unsafe { GetConsoleProcessList(&mut [0; 2]) } == 1 {
-        unsafe {
-            let _ = FreeConsole();
-        }
-    }
+    // A shortcut or Explorer gives us a console window of our own; close it before the app window opens.
+    crate::detach_private_console();
     tauri::Builder::default()
         .setup(|app| {
             // The desktop shortcut uses "Run: Minimized" to hide the console, and Windows applies that state to the
