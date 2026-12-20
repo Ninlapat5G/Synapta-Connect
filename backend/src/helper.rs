@@ -108,6 +108,7 @@ pub async fn session(port: u16, token: &str) -> anyhow::Result<()> {
         session: session_id(),
         elevated: is_elevated::is_elevated(),
         version: env!("CARGO_PKG_VERSION").into(),
+        ordered_input: true,
     };
     sink.send(Message::Text(json!({"hello": me}).to_string().into()))
         .await?;
@@ -123,9 +124,18 @@ pub async fn session(port: u16, token: &str) -> anyhow::Result<()> {
         tokio::select! {
             msg = stream.next() => match msg {
                 Some(Ok(Message::Text(text))) => {
+                    let parsed: Value = serde_json::from_str(&text).unwrap_or_default();
+                    let method = parsed["method"].as_str().unwrap_or_default();
+                    // Complete input before accepting another request or reconnecting. The barrier
+                    // acknowledges that all earlier input on this helper has drained.
+                    if method.starts_with("input.") || method == "helper.input_barrier" {
+                        let reply = handle(parsed, &ptys.0, &out).await;
+                        sink.send(Message::Text(reply.into())).await?;
+                        continue;
+                    }
                     let (out, ptys) = (out.clone(), ptys.0.clone());
                     tokio::spawn(async move {
-                        let reply = handle(&text, &ptys, &out).await;
+                        let reply = handle(parsed, &ptys, &out).await;
                         let _ = out.send(reply).await;
                     });
                 }
@@ -165,12 +175,13 @@ impl Drop for PtyCleanup {
     }
 }
 
-async fn handle(text: &str, ptys: &pty::Registry, out: &mpsc::Sender<String>) -> String {
-    let v: Value = serde_json::from_str(text).unwrap_or_default();
+async fn handle(v: Value, ptys: &pty::Registry, out: &mpsc::Sender<String>) -> String {
     let id = v["id"].clone();
     let method = v["method"].as_str().unwrap_or_default();
     let params = v["params"].clone();
-    let result = if display::is_display_method(method) {
+    let result = if method == "helper.input_barrier" {
+        Ok(json!({"ok": true}))
+    } else if display::is_display_method(method) {
         display::execute(method, params).await
     } else if run_as::is_command_method(method) {
         command(method, params, ptys, out).await

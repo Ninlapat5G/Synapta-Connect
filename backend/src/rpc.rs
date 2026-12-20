@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 pub struct Request {
     pub id: Option<Value>,
     pub method: String,
+    pub agent_run: Option<String>,
     #[serde(default)]
     pub params: Value,
 }

@@ -6,6 +6,19 @@ mod desktop;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [command, path] = args.as_slice()
+        && command == "--job-worker"
+    {
+        std::process::exit(block_on(async {
+            match synapta_connect::jobs::worker(std::path::Path::new(path)).await {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("{error}");
+                    1
+                }
+            }
+        }));
+    }
     // Double-clicking the exe in Explorer used to start a second Agent in a console window, which owners
     // mistook for the app. A terminal shares its console with us, so only an Explorer launch opens Desktop.
     #[cfg(all(windows, feature = "desktop"))]

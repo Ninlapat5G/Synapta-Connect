@@ -30,6 +30,86 @@ struct RevokeParams {
 }
 
 pub async fn dispatch(app: &App, ctx: &Ctx, method: &str, params: Value) -> Res<Value> {
+    dispatch_run(app, ctx, None, None, method, params).await
+}
+
+pub(crate) async fn dispatch_run(
+    app: &App,
+    ctx: &Ctx,
+    agent_run: Option<&str>,
+    peer: Option<std::net::IpAddr>,
+    method: &str,
+    params: Value,
+) -> Res<Value> {
+    if agent_run
+        .is_some_and(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    {
+        return Err(RpcError::invalid(
+            "agent_run must be 64 lowercase hexadecimal characters",
+        ));
+    }
+    if matches!(
+        method,
+        "board.list"
+            | "board.create"
+            | "board.join"
+            | "board.show"
+            | "task.create"
+            | "task.claim"
+            | "task.report"
+            | "task.handoff"
+            | "task.accept"
+            | "task.withdraw"
+            | "task.submit"
+            | "task.approve"
+            | "task.return"
+            | "job.start"
+            | "job.status"
+            | "job.output"
+            | "job.cancel"
+            | "artifact.publish"
+            | "artifact.read"
+    ) {
+        let actor = app.access.principal(&ctx.session_id, agent_run)?;
+        let _activity = app.access.track(&ctx.session_id, agent_run, peer, "workflow");
+        let host = app.clone();
+        let method = method.to_owned();
+        return tokio::task::spawn_blocking(move || {
+            host.workflow.rpc(
+                &actor,
+                &method,
+                params,
+                host.config.mode,
+                &std::env::current_exe()?,
+                || host.auth.is_active(&actor.controller),
+            )
+        })
+        .await?;
+    }
+    if matches!(
+        method,
+        "agent.capabilities" | "agent.open" | "agent.close" | "desktop.acquire" | "desktop.release" | "desktop.status"
+    ) {
+        let result = app.access.rpc(app, &ctx.session_id, agent_run, method, params).await;
+        if method == "agent.open" && result.is_ok() {
+            app.access.track(&ctx.session_id, agent_run, peer, "agent");
+        }
+        return result;
+    }
+    if let Some(run) = agent_run {
+        app.access.validate(&ctx.session_id, run)?;
+    }
+    let action = match method {
+        "exec.run" => Some("exec"),
+        "pty.open" | "pty.close" | "pty.write" | "pty.resize" => Some("terminal"),
+        "system.profile" | "system.network" => Some("inspect"),
+        "file.open_path" | "transfer.begin" | "transfer.finish" | "transfer.abort" | "transfer.stat" => Some("file"),
+        "screen.snapshot" | "screen.list" => Some("screen"),
+        "update.install" | "update.check" | "sdp.ota.upload" => Some("maintenance"),
+        m if m.starts_with("input.") && display::is_display_method(m) => Some("input"),
+        _ => None,
+    };
+    let _activity = action.and_then(|action| app.access.track(&ctx.session_id, agent_run, peer, action));
     let ws = || {
         ctx.ws
             .as_ref()
@@ -62,7 +142,20 @@ pub async fn dispatch(app: &App, ctx: &Ctx, method: &str, params: Value) -> Res<
         }
 
         m if display::is_display_method(m) => {
-            let result = app.display.call(app, m, params).await;
+            let result = match m {
+                "screen.snapshot" => app.access.snapshot(app, &ctx.session_id, agent_run, params).await,
+                m if m.starts_with("input.") => {
+                    crate::access::Access::input(
+                        app.clone(),
+                        ctx.session_id.clone(),
+                        agent_run.map(str::to_owned),
+                        m.into(),
+                        params,
+                    )
+                    .await
+                }
+                _ => app.display.call(app, m, params).await,
+            };
             if m.starts_with("input.")
                 && m != "input.mouse_move"
                 && let Err(error) = &result
@@ -86,7 +179,12 @@ pub async fn dispatch(app: &App, ctx: &Ctx, method: &str, params: Value) -> Res<
                 ));
             }
             tracing::info!(device = %ctx.session_id, "session.revoke (ตัวเอง)");
-            Ok(json!({"revoked": app.auth.revoke(&target)}))
+            let revoked = app.auth.revoke(&target);
+            if revoked {
+                app.workflow.revoke(&target);
+                app.access.revoked(&target).await?;
+            }
+            Ok(json!({"revoked": revoked}))
         }
 
         other => Err(RpcError::new(METHOD_NOT_FOUND, format!("ไม่มี method '{other}'"))),

@@ -1,5 +1,6 @@
 //! Synapta Connect agent — ตัวรับคำสั่งบนเครื่องปลายทาง (ดู docs/API.md)
 
+mod access;
 pub mod api;
 pub mod app;
 pub mod auth;
@@ -17,6 +18,7 @@ pub mod helper;
 pub mod hex;
 pub mod http;
 pub mod input;
+pub mod jobs;
 pub mod kill_tree;
 #[cfg(windows)]
 mod legacy_pty;
@@ -50,6 +52,7 @@ pub mod tray;
 pub mod update;
 #[cfg(windows)]
 pub mod winsvc;
+mod workflow;
 
 use config::{Config, Mode};
 use std::{future::Future, net::SocketAddr};

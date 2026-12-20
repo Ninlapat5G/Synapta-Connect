@@ -13,6 +13,8 @@ export const routes = {
   pairingQr: LOCAL + '/pairing/qr',
   devices: LOCAL + '/devices/',
   disconnect: LOCAL + '/kill-all',
+  agentAccess: LOCAL + '/agent-access',
+  workflow: LOCAL + '/workflow',
   updates: LOCAL + '/update',
   webUpdates: LOCAL + '/web-update',
   network: LOCAL + '/network',

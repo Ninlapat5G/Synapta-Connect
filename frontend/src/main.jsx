@@ -252,7 +252,7 @@ function App({ code }) {
             <p className="alert rounded-2xl border p-3 text-sm" role="status">Agent ใช้รุ่น {status.agent.version} แล้ว เปิด Desktop ใหม่เพื่อใช้หน้าจอรุ่นล่าสุด</p>}
           {status && update && <>
             {page === 'overview' && <Overview data={status} update={update} navigate={navigate} {...controls} />}
-            {page === 'devices' && <Devices data={status} {...controls} />}
+            {page === 'devices' && <Devices data={status} loadWorkflow={session.loadWorkflow} {...controls} />}
             {page === 'network' && <NetworkSettings network={status.network} {...controls} />}
             {page === 'updates' && <Updates update={update} web={update.web} {...controls} />}
             {page === 'settings' && <Settings data={status} update={update} {...controls} />}

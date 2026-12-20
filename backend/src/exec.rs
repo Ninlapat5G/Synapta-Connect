@@ -45,7 +45,7 @@ pub fn time_limit(timeout_ms: Option<u64>) -> Duration {
 ///
 /// กับดัก: บน Windows stdout ของ cmd/PowerShell ที่ต่อท่ออยู่ใช้ codepage ของเครื่อง (เช่น 874 บนเครื่องไทย)
 /// ไม่ใช่ UTF-8 ทำให้ภาษาไทยเพี้ยน จึงบังคับ UTF-8 นำหน้าคำสั่งเสมอ
-fn shell_invocation(shell: Option<&str>, command: &str) -> Res<(String, Vec<String>)> {
+pub(crate) fn shell_invocation(shell: Option<&str>, command: &str) -> Res<(String, Vec<String>)> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     Ok(
         match (
@@ -71,6 +71,26 @@ fn shell_invocation(shell: Option<&str>, command: &str) -> Res<(String, Vec<Stri
     )
 }
 
+pub(crate) fn shell_command(program: &str, args: Vec<String>, mode: Mode) -> Command {
+    #[cfg(windows)]
+    let mut cmd = Command::new(crate::platform::win::terminal_program(program));
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let _ = mode;
+        Command::new(program)
+    };
+    cmd.args(args);
+    #[cfg(windows)]
+    if let Some(path) = crate::platform::win::terminal_path(mode) {
+        cmd.env("Path", path);
+    }
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    #[cfg(unix)]
+    cmd.process_group(0);
+    cmd
+}
+
 /// อ่าน stream จนจบ เก็บแค่ MAX_OUTPUT ไบต์แรก แต่ยังอ่านต่อเพื่อไม่ให้โปรเซสค้างเพราะท่อเต็ม
 async fn collect(mut stream: impl tokio::io::AsyncRead + Unpin) -> (Vec<u8>, bool) {
     let (mut kept, mut truncated, mut buf) = (Vec::new(), false, [0u8; 16 * 1024]);
@@ -89,37 +109,21 @@ pub async fn run(p: Params, mode: Mode) -> Res<Output> {
     let (program, args) = shell_invocation(p.shell.as_deref(), &p.command)?;
     tracing::info!(command = %p.command.chars().take(200).collect::<String>(), "exec.run");
 
-    #[cfg(windows)]
-    let mut cmd = Command::new(crate::platform::win::terminal_program(&program));
-    #[cfg(not(windows))]
-    let mut cmd = {
-        let _ = mode;
-        Command::new(program)
-    };
-    cmd.args(args)
-        .stdin(if p.stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    let mut cmd = shell_command(&program, args, mode);
+    cmd.stdin(if p.stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
     if let Some(cwd) = &p.cwd {
         cmd.current_dir(cwd);
-    }
-    #[cfg(windows)]
-    if let Some(path) = crate::platform::win::terminal_path(mode) {
-        cmd.env("Path", path);
     }
     if let Some(env) = &p.env {
         cmd.envs(env);
     }
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: ไม่ให้หน้าต่าง console โผล่บนจอเครื่องปลายทาง
-    #[cfg(unix)]
-    cmd.process_group(0); // กลุ่มของตัวเอง เพื่อให้ kill_tree ฆ่าทั้งต้นไม้ได้
-
     let started = std::time::Instant::now();
     let mut child = cmd
         .spawn()

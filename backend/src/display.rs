@@ -24,6 +24,7 @@ use tokio::sync::{mpsc, oneshot};
 
 /// ใช้ไม่ได้จากสถานะ helper หรือเซสชัน Windows ข้อความภาษาไทยพร้อมแสดงให้ผู้ใช้ปลายทาง
 pub const SCREEN_INPUT_UNAVAILABLE: i32 = -32004;
+pub(crate) const INPUT_OUTCOME_UNKNOWN: i32 = -32005;
 /// จับภาพความละเอียดสูงหลายจอใช้เวลาได้ — นานกว่านี้ถือว่า helper ค้าง
 /// ต้องต่ำกว่าเพดาน 15 วินาทีของ SynaptaCode ไม่งั้นผู้ใช้ได้ "timeout" แทนข้อความที่บอกสาเหตุ
 const HELPER_TIMEOUT: Duration = Duration::from_secs(12);
@@ -67,6 +68,8 @@ pub struct HelperInfo {
     /// รุ่นของ helper — ว่าง = ก่อน 0.3.15 (helper 0.3.13 ลงไปรันคำสั่งให้ไม่ได้)
     #[serde(default)]
     pub version: String,
+    #[serde(default)]
+    pub ordered_input: bool,
 }
 
 struct Job {
@@ -181,6 +184,46 @@ impl Display {
             .unwrap_or_else(|_| Err(unavailable(what, "helper ตอบช้าเกินกำหนด")))
     }
 
+    pub(crate) async fn input_barrier(&self) -> Res<Value> {
+        self.ordered_call("helper.input_barrier", Value::Null, Duration::from_secs(5))
+            .await
+    }
+
+    pub(crate) async fn ordered_input(&self, method: &str, params: Value) -> Res<Value> {
+        self.ordered_call(method, params, HELPER_TIMEOUT).await
+    }
+
+    async fn ordered_call(&self, method: &str, params: Value, timeout: Duration) -> Res<Value> {
+        let jobs = self
+            .helper
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|link| link.info.ordered_input)
+            .map(|link| link.jobs.clone())
+            .ok_or_else(|| unavailable(SCREEN_INPUT, "ต้องใช้ helper รุ่นที่รองรับการส่งต่อการควบคุม"))?;
+        let unknown = || {
+            RpcError::new(
+                INPUT_OUTCOME_UNKNOWN,
+                "ยืนยันผล input ไม่ได้ กรุณากด Resume เพื่อตรวจว่า helper หยุดงานก่อนหน้าแล้ว",
+            )
+        };
+        let (reply, answer) = oneshot::channel();
+        let job = Job {
+            method: method.into(),
+            params,
+            reply,
+        };
+        tokio::time::timeout(timeout, jobs.send(job))
+            .await
+            .map_err(|_| unavailable(SCREEN_INPUT, "คิว helper เต็ม"))?
+            .map_err(|_| unavailable(SCREEN_INPUT, "helper หลุดการเชื่อมต่อ"))?;
+        tokio::time::timeout(timeout, answer)
+            .await
+            .map_err(|_| unknown())?
+            .map_err(|_| unknown())?
+    }
+
     /// ให้ output ของ terminal `pty_id` ที่ helper เปิด ไปถึง client เจ้าของ terminal
     pub fn route_pty(&self, pty_id: &str, out: mpsc::Sender<String>, registry: pty::Registry) {
         self.pty_routes
@@ -264,10 +307,11 @@ impl Display {
             tokio::select! {
                 job = queue.recv() => {
                     let Some(job) = job else { break };
+                    if job.reply.is_closed() && job.method.starts_with("input.") { continue; }
                     next_id += 1;
                     let request = json!({"id": next_id, "method": job.method, "params": job.params}).to_string();
                     if sink.send(Message::Text(request.into())).await.is_err() {
-                        let _ = job.reply.send(Err(unavailable("ส่งงานให้ helper", "helper หลุดการเชื่อมต่อ")));
+                        // A failed WebSocket write does not tell us how much the helper received.
                         break;
                     }
                     pending.insert(next_id, job.reply);

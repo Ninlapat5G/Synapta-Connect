@@ -62,6 +62,8 @@ fn management(app: App) -> Router<App> {
         .route("/api/v1/local/pairing/qr", post(pairing_qr_image))
         .route("/api/v1/local/devices/{id}/revoke", post(revoke))
         .route("/api/v1/local/kill-all", post(kill_all))
+        .route("/api/v1/local/agent-access", post(agent_access))
+        .route("/api/v1/local/workflow", get(workflow_status).post(workflow_action))
         .route("/api/v1/local/update", get(update_status))
         .route("/api/v1/local/update/history", get(update_history))
         .route("/api/v1/local/update/check", post(update_check))
@@ -301,6 +303,8 @@ async fn status(State(app): State<App>) -> Json<Value> {
             "pid": std::process::id(), "uptime_secs": app.started.elapsed().as_secs(),
         },
         "screen_input": screen_input_json(&app),
+        "agent_access": app.access.panel(&app),
+        "workflow_supported": app.config.mode != crate::config::Mode::Portable,
         "commands": commands_json(&app),
         "network": network_json(&app),
     }))
@@ -363,16 +367,51 @@ async fn pairing_qr_image(State(app): State<App>, Json(body): Json<PairingQrRequ
     }
 }
 
-async fn revoke(State(app): State<App>, Path(id): Path<String>) -> Json<Value> {
+async fn revoke(State(app): State<App>, Path(id): Path<String>) -> Response {
     tracing::info!(target = %id, "device.revoke (local)");
-    Json(json!({"revoked": app.auth.revoke(&id)}))
+    let revoked = app.auth.revoke(&id);
+    if revoked {
+        app.workflow.revoke(&id);
+    }
+    if revoked && let Err(err) = app.access.revoked(&id).await {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "access_store", &err.message);
+    }
+    Json(json!({"revoked": revoked})).into_response()
 }
 
 /// "หยุดทันที": ตัดทุก connection ที่เปิดอยู่ (อุปกรณ์ยังจับคู่อยู่ ต่อใหม่ได้)
-async fn kill_all(State(app): State<App>) -> Json<Value> {
+async fn kill_all(State(app): State<App>) -> Response {
     tracing::warn!("เจ้าของเครื่องสั่งตัดทุก connection");
+    let paused = app.access.pause_if_managed(&app).await;
     app.auth.kill_all();
-    Json(json!({"ok": true}))
+    match paused {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(err) => error(StatusCode::INTERNAL_SERVER_ERROR, "access_store", &err.message),
+    }
+}
+
+async fn agent_access(State(app): State<App>, Json(action): Json<crate::access::OwnerAction>) -> Response {
+    match app.access.owner(&app, action).await {
+        Ok(()) => Json(app.access.panel(&app)).into_response(),
+        Err(err) => error(StatusCode::CONFLICT, "agent_access", &err.message),
+    }
+}
+
+async fn workflow_status(State(app): State<App>) -> Response {
+    let workflow = app.workflow.clone();
+    match tokio::task::spawn_blocking(move || workflow.panel()).await {
+        Ok(status) => Json(status).into_response(),
+        Err(err) => error(StatusCode::INTERNAL_SERVER_ERROR, "workflow", &err.to_string()),
+    }
+}
+
+async fn workflow_action(State(app): State<App>, Json(action): Json<crate::workflow::OwnerAction>) -> Response {
+    let workflow = app.workflow.clone();
+    match tokio::task::spawn_blocking(move || workflow.owner(action)).await {
+        Ok(Ok(status)) => Json(status).into_response(),
+        Ok(Err(err)) => error(StatusCode::CONFLICT, "workflow", &err.message),
+        Err(err) => error(StatusCode::INTERNAL_SERVER_ERROR, "workflow", &err.to_string()),
+    }
 }
 
 /// ไม่ต้องมี token (ตัวติดตั้ง/CLI ถามได้) แต่ถ้าแนบ `?nonce=<hex>` จะมี `proof` = HMAC(local_token, nonce|รุ่น|pid)

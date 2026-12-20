@@ -6,7 +6,7 @@
 //!   เฉพาะเครื่องนี้เอง (พอร์ต loopback แยก): ดู local.rs
 
 use crate::{
-    api::{Ctx, WsCtx, dispatch},
+    api::{Ctx, WsCtx},
     app::App,
     config::Mode,
     file_access, pairing, pty,
@@ -19,7 +19,7 @@ use axum::{
     Extension, Json, Router,
     body::Bytes,
     extract::{
-        DefaultBodyLimit, Path, Query, Request, State,
+        ConnectInfo, DefaultBodyLimit, Path, Query, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{StatusCode, header},
@@ -30,7 +30,11 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 use tokio::{
     sync::mpsc,
     task::{JoinHandle, JoinSet},
@@ -137,19 +141,23 @@ async fn hello(State(app): State<App>) -> Json<Value> {
 async fn http_rpc(
     State(app): State<App>,
     Extension(Verified(device)): Extension<Verified>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     body: Bytes,
 ) -> Json<Value> {
     let ctx = Ctx {
         session_id: device,
         ws: None,
     };
-    Json(handle_message(&app, &ctx, &body).await)
+    Json(handle_message(&app, &ctx, peer.map(|Extension(ConnectInfo(peer))| peer.ip()), &body).await)
 }
 
 /// แปลงข้อความ JSON-RPC หนึ่งก้อนเป็นคำตอบ (ใช้ร่วมกับ WebSocket)
-async fn handle_message(app: &App, ctx: &Ctx, raw: &[u8]) -> Value {
+async fn handle_message(app: &App, ctx: &Ctx, peer: Option<IpAddr>, raw: &[u8]) -> Value {
     match serde_json::from_slice::<RpcRequest>(raw) {
-        Ok(req) => rpc::response(req.id, dispatch(app, ctx, &req.method, req.params).await),
+        Ok(req) => rpc::response(
+            req.id,
+            crate::api::dispatch_run(app, ctx, req.agent_run.as_deref(), peer, &req.method, req.params).await,
+        ),
         Err(e) => rpc::response(None, Err(RpcError::new(-32700, format!("อ่าน JSON-RPC ไม่ได้: {e}")))),
     }
 }
@@ -157,10 +165,12 @@ async fn handle_message(app: &App, ctx: &Ctx, raw: &[u8]) -> Value {
 async fn ws_upgrade(
     State(app): State<App>,
     Extension(Verified(device)): Extension<Verified>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    let peer = peer.map(|Extension(ConnectInfo(peer))| peer.ip());
     ws.max_message_size(1024 * 1024)
-        .on_upgrade(move |socket| ws_session(app, device, socket))
+        .on_upgrade(move |socket| ws_session(app, device, peer, socket))
 }
 
 async fn portable_upgrade(
@@ -240,7 +250,7 @@ impl Drop for WsCleanup {
     }
 }
 
-async fn ws_session(app: App, device: String, socket: WebSocket) {
+async fn ws_session(app: App, device: String, peer: Option<IpAddr>, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
     let (out, mut out_rx) = mpsc::channel::<String>(256);
 
@@ -287,7 +297,7 @@ async fn ws_session(app: App, device: String, socket: WebSocket) {
                         session_id: device,
                         ws: Some(WsCtx { out: out.clone(), ptys }),
                     };
-                    let reply = handle_message(&app, &ctx, text.as_bytes()).await;
+                    let reply = handle_message(&app, &ctx, peer, text.as_bytes()).await;
                     let _ = out.send(reply.to_string()).await;
                 };
                 if portable {

@@ -19,6 +19,8 @@ use tokio::sync::Semaphore;
 const MAX_SCREEN_STREAMS: usize = 3;
 
 pub struct AppState {
+    pub(crate) access: crate::access::Access,
+    pub(crate) workflow: Arc<crate::workflow::Workflow>,
     pub config: Config,
     /// `sc-node-xxxxxxxxxxxx` — ชื่อที่ประกาศใน beacon (ไม่ใช่ความลับ)
     pub node_id: String,
@@ -95,6 +97,8 @@ impl AppState {
             config.data_dir.clone(),
         ));
         Ok(Arc::new(AppState {
+            access: crate::access::Access::load(&config.data_dir, config.mode)?,
+            workflow: Arc::new(crate::workflow::Workflow::load(&config.data_dir)?),
             started: Instant::now(),
             display: Display::new(config.mode),
             panel: PanelSessions::load(&config.data_dir),

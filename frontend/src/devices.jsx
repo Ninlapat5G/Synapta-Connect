@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Cable, KeyRound, Laptop, Network, Plus, RefreshCw, ShieldMinus, Wifi } from 'lucide-react';
+import { AgentActivity } from './agent-activity';
+import { Workflows } from './workflows';
 import { formatDate, routes } from './api';
 import { Button, Card, CopyButton, SectionTitle, Status } from './ui';
 
@@ -103,9 +105,11 @@ export function NetworkDetails({ data }) {
   </Card>;
 }
 
-export function Devices({ data, action, disabled, confirm, notify, loadPairingQr }) {
+export function Devices({ data, action, disabled, confirm, notify, loadPairingQr, loadWorkflow }) {
   const devices = data.devices || [];
   return <div className="grid gap-4 xl:grid-cols-[1.45fr_1fr]">
+    <AgentActivity access={data.agent_access} action={action} disabled={disabled} confirm={confirm} />
+    {data.workflow_supported && <Workflows load={loadWorkflow} action={action} disabled={disabled} confirm={confirm} notify={notify} />}
     <Card className="xl:row-span-2">
       <SectionTitle icon={Laptop} description={'อุปกรณ์ที่จับคู่แล้ว ' + devices.length + ' เครื่อง'}>สิทธิ์เข้าถึง</SectionTitle>
       {devices.length ? <ul className="divide-y divide-line">

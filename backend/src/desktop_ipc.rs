@@ -89,7 +89,7 @@ fn allowed(method: &str, path: &str) -> bool {
         return false;
     };
     match (method, path) {
-        ("GET", "health" | "status" | "update" | "web-update" | "network" | "screen-input")
+        ("GET", "health" | "status" | "update" | "web-update" | "network" | "screen-input" | "workflow")
         | ("PUT", "update/settings" | "screen-input" | "network" | "commands")
         | (
             "POST",
@@ -97,6 +97,8 @@ fn allowed(method: &str, path: &str) -> bool {
             | "pairing/close"
             | "pairing/qr"
             | "kill-all"
+            | "agent-access"
+            | "workflow"
             | "update/check"
             | "update/apply"
             | "update/retry"
@@ -345,7 +347,9 @@ mod tests {
     // panel ต้องได้ 403 พร้อมสาเหตุ ไม่ใช่ error ที่ดูเหมือนเชื่อมต่อ Agent ไม่ได้
     #[tokio::test]
     async fn blocked_desktop_call_reports_the_reason() {
-        let reply = request("POST".into(), "/api/v1/local/commands".into(), None).await.unwrap();
+        let reply = request("POST".into(), "/api/v1/local/commands".into(), None)
+            .await
+            .unwrap();
         assert_eq!(reply.status, 403);
         assert_eq!(reply.data["error"]["message"], "คำสั่งนี้ใช้จาก Desktop ไม่ได้");
     }

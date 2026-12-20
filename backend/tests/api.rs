@@ -183,6 +183,480 @@ async fn start_paired() -> Agent {
     a
 }
 
+struct WorkflowProcess {
+    process: Option<std::process::Child>,
+    directory: PathBuf,
+}
+
+impl WorkflowProcess {
+    async fn start(&mut self) -> String {
+        let reserve = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let agent = reserve();
+        let local = reserve();
+        let port = agent.local_addr().unwrap().port();
+        let local_port = local.local_addr().unwrap().port();
+        let discovery = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let discovery_port = discovery.local_addr().unwrap().port();
+        drop((agent, local, discovery));
+        let binary = std::env::var_os("SYNAPTA_WORKFLOW_TEST_AGENT_EXE")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_synapta-connect").into());
+        let mut command = std::process::Command::new(binary);
+        command
+            .args([
+                "--port",
+                &port.to_string(),
+                "--local-port",
+                &local_port.to_string(),
+                "--discovery-port",
+                &discovery_port.to_string(),
+                "--data-dir",
+            ])
+            .arg(&self.directory)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        self.process = Some(command.spawn().unwrap());
+        let client = reqwest::Client::new();
+        let health = format!("http://127.0.0.1:{local_port}/api/v1/local/health");
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if client
+                    .get(&health)
+                    .send()
+                    .await
+                    .is_ok_and(|response| response.status().is_success())
+                {
+                    break;
+                }
+                assert!(
+                    self.process.as_mut().unwrap().try_wait().unwrap().is_none(),
+                    "Connect Host stopped before starting"
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("start the Connect Host");
+        format!("https://127.0.0.1:{port}/api/v1/rpc")
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut process) = self.process.take() {
+            let _ = process.kill();
+            let _ = process.wait();
+        }
+    }
+}
+
+impl Drop for WorkflowProcess {
+    fn drop(&mut self) {
+        if let Ok(jobs) = std::fs::read_dir(self.directory.join("workflow/jobs")) {
+            for job in jobs
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            {
+                let _ = std::fs::File::create(job.path().join("cancel"));
+            }
+        }
+        self.stop();
+    }
+}
+
+async fn workflow_rpc(client: &reqwest::Client, endpoint: &str, run: &str, method: &str, params: Value) -> Value {
+    client
+        .post(endpoint)
+        .json(&json!({"jsonrpc":"2.0","id":1,"agent_run":run,"method":method,"params":params}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn workflow_call(client: &reqwest::Client, endpoint: &str, run: &str, method: &str, params: Value) -> Value {
+    let response = workflow_rpc(client, endpoint, run, method, params).await;
+    assert!(response["error"].is_null(), "{method}: {response}");
+    response["result"].clone()
+}
+
+async fn wait_for_workflow_job(client: &reqwest::Client, endpoint: &str, run: &str, id: &str, phase: &str) {
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            let job = workflow_call(client, endpoint, run, "job.status", json!({"job_id":id})).await;
+            if job["status"]["phase"] == phase {
+                break;
+            }
+            assert!(
+                matches!(
+                    job["status"]["phase"].as_str(),
+                    Some("starting" | "running" | "cancel_requested")
+                ),
+                "{job}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("reach managed job phase");
+}
+
+#[tokio::test]
+async fn workflow_jobs_survive_host_restart_and_support_handoff_and_immutable_artifacts() {
+    let mut fixture = start_paired().await;
+    let builder = fixture.authed();
+    fixture.me = new_identity();
+    let otp = fixture.app.auth.open_pairing().otp;
+    fixture.pair(&otp, fixture.app.host.public_key).await.unwrap();
+    let reviewer = fixture.authed();
+    let mut host = WorkflowProcess {
+        process: None,
+        directory: fixture.dir.clone(),
+    };
+    let endpoint = host.start().await;
+    let build_run = random_id(32);
+    let review_run = random_id(32);
+    workflow_call(
+        &builder,
+        &endpoint,
+        &build_run,
+        "agent.open",
+        json!({"label":"Builder"}),
+    )
+    .await;
+    let reviewer_id = workflow_call(
+        &reviewer,
+        &endpoint,
+        &review_run,
+        "agent.open",
+        json!({"label":"Reviewer"}),
+    )
+    .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let board = workflow_call(
+        &builder,
+        &endpoint,
+        &build_run,
+        "board.create",
+        json!({"title":"Pilot"}),
+    )
+    .await;
+    let board_id = board["id"].as_str().unwrap();
+    assert_eq!(
+        workflow_rpc(
+            &reviewer,
+            &endpoint,
+            &review_run,
+            "board.show",
+            json!({"board_id":board_id})
+        )
+        .await["error"]["code"],
+        -32002
+    );
+    workflow_call(
+        &reviewer,
+        &endpoint,
+        &review_run,
+        "board.join",
+        json!({"invite":board["invite"]}),
+    )
+    .await;
+    let first = workflow_call(
+        &builder,
+        &endpoint,
+        &build_run,
+        "task.create",
+        json!({"board_id":board_id,"title":"Build"}),
+    )
+    .await;
+    let second = workflow_call(
+        &reviewer,
+        &endpoint,
+        &review_run,
+        "task.create",
+        json!({"board_id":board_id,"title":"Independent test"}),
+    )
+    .await;
+    let first_id = first["id"].as_str().unwrap();
+    let second_id = second["id"].as_str().unwrap();
+    let (claimed, other) = tokio::join!(
+        workflow_call(
+            &builder,
+            &endpoint,
+            &build_run,
+            "task.claim",
+            json!({"board_id":board_id,"task_id":first_id,"revision":1})
+        ),
+        workflow_call(
+            &reviewer,
+            &endpoint,
+            &review_run,
+            "task.claim",
+            json!({"board_id":board_id,"task_id":second_id,"revision":1})
+        ),
+    );
+    let first_dir = PathBuf::from(claimed["workspace"].as_str().unwrap());
+    let second_dir = PathBuf::from(other["workspace"].as_str().unwrap());
+    assert_ne!(first_dir, second_dir);
+    assert_eq!(
+        workflow_rpc(
+            &reviewer,
+            &endpoint,
+            &review_run,
+            "task.claim",
+            json!({"board_id":board_id,"task_id":first_id,"revision":1})
+        )
+        .await["error"]["code"],
+        -32002
+    );
+
+    let first_cmd = if cfg!(windows) {
+        "Set-Content result.txt 'first'; Write-Output 'working'; while (!(Test-Path continue.txt)) { Start-Sleep -Milliseconds 100 }; Write-Output 'complete'"
+    } else {
+        "printf first > result.txt; echo working; while [ ! -f continue.txt ]; do sleep 0.1; done; echo complete"
+    };
+    let second_cmd = if cfg!(windows) {
+        "Set-Content result.txt 'second'; while ($true) { Start-Sleep -Seconds 1 }"
+    } else {
+        "printf second > result.txt; while :; do sleep 1; done"
+    };
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let declared_port = socket.local_addr().unwrap().port();
+    drop(socket);
+    let run_command = json!({"board_id":board_id,"task_id":first_id,"revision":2,"request_id":"build-once","command":first_cmd,"ports":[declared_port]});
+    let job = workflow_call(&builder, &endpoint, &build_run, "job.start", run_command.clone()).await;
+    let job_id = job["id"].as_str().unwrap();
+    assert_eq!(
+        workflow_call(&builder, &endpoint, &build_run, "job.start", run_command.clone()).await["id"],
+        job_id
+    );
+    let mut changed = run_command;
+    changed["command"] = json!("echo different command");
+    assert_eq!(
+        workflow_rpc(&builder, &endpoint, &build_run, "job.start", changed).await["error"]["code"],
+        -32002
+    );
+    assert_eq!(workflow_rpc(&reviewer, &endpoint, &review_run, "job.start",
+        json!({"board_id":board_id,"task_id":second_id,"revision":2,"request_id":"busy-port","command":second_cmd,"ports":[declared_port]})).await["error"]["code"], -32003);
+    let second_job = workflow_call(
+        &reviewer,
+        &endpoint,
+        &review_run,
+        "job.start",
+        json!({"board_id":board_id,"task_id":second_id,"revision":2,"request_id":"test-once","command":second_cmd}),
+    )
+    .await;
+    let second_job = second_job["id"].as_str().unwrap();
+    wait_for_workflow_job(&builder, &endpoint, &build_run, job_id, "running").await;
+    wait_for_workflow_job(&reviewer, &endpoint, &review_run, second_job, "running").await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !first_dir.join("result.txt").exists() || !second_dir.join("result.txt").exists() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("both independent workspaces have output");
+    let handoff = json!({"board_id":board_id,"task_id":first_id,"revision":3,"target":reviewer_id,"note":"Output is in result.txt"});
+    assert_eq!(
+        workflow_rpc(&builder, &endpoint, &build_run, "task.handoff", handoff.clone()).await["error"]["code"],
+        -32003
+    );
+
+    host.stop();
+    let endpoint = host.start().await;
+    wait_for_workflow_job(&builder, &endpoint, &build_run, job_id, "running").await;
+    workflow_call(
+        &reviewer,
+        &endpoint,
+        &review_run,
+        "job.cancel",
+        json!({"job_id":second_job}),
+    )
+    .await;
+    wait_for_workflow_job(&reviewer, &endpoint, &review_run, second_job, "cancelled").await;
+    std::fs::write(first_dir.join("continue.txt"), b"").unwrap();
+    wait_for_workflow_job(&builder, &endpoint, &build_run, job_id, "succeeded").await;
+    let output = workflow_call(
+        &reviewer,
+        &endpoint,
+        &review_run,
+        "job.output",
+        json!({"job_id":job_id,"stream":"stdout","offset":0}),
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&B64.decode(output["data_b64"].as_str().unwrap()).unwrap()).contains("complete"));
+    assert!(
+        std::fs::read_to_string(second_dir.join("result.txt"))
+            .unwrap()
+            .contains("second")
+    );
+    workflow_call(&builder, &endpoint, &build_run, "task.handoff", handoff).await;
+    let received = workflow_call(
+        &reviewer,
+        &endpoint,
+        &review_run,
+        "task.accept",
+        json!({"board_id":board_id,"task_id":first_id,"revision":4}),
+    )
+    .await;
+    assert_eq!(received["workspace"], claimed["workspace"]);
+    let published = workflow_call(
+        &reviewer,
+        &endpoint,
+        &review_run,
+        "artifact.publish",
+        json!({"board_id":board_id,"task_id":first_id,"revision":5,"path":"result.txt"}),
+    )
+    .await;
+    let artifact = &published["artifacts"][0]["id"];
+    std::fs::write(first_dir.join("result.txt"), b"changed after publication").unwrap();
+    let saved = workflow_call(
+        &builder,
+        &endpoint,
+        &build_run,
+        "artifact.read",
+        json!({"board_id":board_id,"task_id":first_id,"artifact_id":artifact}),
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&B64.decode(saved["data_b64"].as_str().unwrap()).unwrap()).contains("first"));
+    workflow_call(
+        &reviewer,
+        &endpoint,
+        &review_run,
+        "task.submit",
+        json!({"board_id":board_id,"task_id":first_id,"revision":6}),
+    )
+    .await;
+    assert_eq!(
+        workflow_call(
+            &builder,
+            &endpoint,
+            &build_run,
+            "task.approve",
+            json!({"board_id":board_id,"task_id":first_id,"revision":7})
+        )
+        .await["stage"],
+        "done"
+    );
+}
+
+#[tokio::test]
+async fn two_paired_clients_queue_desktop_control_and_owner_can_take_over() {
+    let mut host = start_paired().await;
+    let first = host.authed();
+    host.me = new_identity();
+    let otp = host.app.auth.open_pairing().otp;
+    host.pair(&otp, host.app.host.public_key).await.unwrap();
+    let second = host.authed();
+    let first_run = random_id(32);
+    let second_run = random_id(32);
+    let same_client_run = random_id(32);
+    let url = host.url("/api/v1/rpc");
+    let rpc = |client: &reqwest::Client, run: Option<&str>, method: &str, params: Value| {
+        let body = json!({"jsonrpc":"2.0", "id": 1, "agent_run": run, "method": method, "params": params});
+        let request = client.post(&url).json(&body);
+        async move { request.send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let panel_url = format!("{}/api/v1/local/agent-access", host.local_base);
+    let owner = |action| {
+        let request = reqwest::Client::new()
+            .post(&panel_url)
+            .header("x-synapta-local", &host.app.local_token)
+            .json(&json!({"action": action}));
+        async move {
+            request
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        }
+    };
+
+    assert_eq!(owner("enable").await["enabled"], true);
+    for (client, run, label) in [
+        (&first, &first_run, "Builder"),
+        (&second, &second_run, "Reviewer"),
+        (&first, &same_client_run, "Tester"),
+    ] {
+        assert!(rpc(client, Some(run), "agent.open", json!({"label": label})).await["result"]["id"].is_string());
+    }
+    let (a, b) = tokio::join!(
+        rpc(&first, Some(&first_run), "desktop.acquire", json!({})),
+        rpc(&second, Some(&second_run), "desktop.acquire", json!({})),
+    );
+    let (holder, holder_run, waiting, waiting_run) = if a["result"]["held"] == true {
+        assert_eq!(b["result"]["queue_position"], 1);
+        (&first, &first_run, &second, &second_run)
+    } else {
+        assert_eq!(a["result"]["queue_position"], 1);
+        assert_eq!(b["result"]["held"], true);
+        (&second, &second_run, &first, &first_run)
+    };
+    assert_eq!(
+        rpc(waiting, Some(holder_run), "desktop.status", json!({})).await["error"]["code"],
+        -32001
+    );
+    assert_eq!(rpc(&first, None, "input.key", json!({})).await["error"]["code"], -32001);
+    assert_eq!(
+        rpc(waiting, Some(waiting_run), "input.key", json!({})).await["error"]["code"],
+        -32003
+    );
+    assert_eq!(
+        rpc(holder, Some(holder_run), "input.key", json!({})).await["error"]["code"],
+        -32002
+    );
+
+    let status = host
+        .local(reqwest::Method::GET, "/api/v1/local/status")
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let agents = status["agent_access"]["agents"].as_array().unwrap();
+    assert_eq!(agents.iter().filter(|agent| agent["agent"].is_string()).count(), 3);
+    assert_eq!(agents.iter().filter(|agent| agent["holds_desktop"] == true).count(), 1);
+    assert!(agents.iter().all(|agent| agent["source_ip"] == "127.0.0.1"));
+    assert!(!status.to_string().contains(holder_run));
+    let saved: Value = serde_json::from_slice(&std::fs::read(host.dir.join("agent_access.json")).unwrap()).unwrap();
+    assert_eq!(saved["holder"], holder_run.as_str());
+    assert_eq!(saved["queue"][0], waiting_run.as_str());
+
+    assert_eq!(owner("take_over").await["paused"], true);
+    assert_eq!(
+        rpc(waiting, Some(waiting_run), "desktop.acquire", json!({})).await["error"]["code"],
+        -32001
+    );
+    assert_eq!(owner("resume").await["paused"], false);
+    assert_eq!(
+        rpc(waiting, Some(waiting_run), "desktop.acquire", json!({})).await["result"]["held"],
+        true
+    );
+    assert_eq!(
+        rpc(
+            holder,
+            Some(holder_run),
+            "input.key",
+            json!({"frame_id":"previous-frame"})
+        )
+        .await["error"]["code"],
+        -32003
+    );
+    assert_eq!(
+        rpc(waiting, Some(waiting_run), "desktop.release", json!({})).await["result"]["ok"],
+        true
+    );
+}
+
 #[tokio::test]
 async fn portable_pairing_allows_operations_only_while_the_controller_is_connected() {
     let agent = start_in(Mode::Portable, vec![]).await;
@@ -516,7 +990,7 @@ async fn exec_timeout_kills_child_processes_of_the_shell() {
     let pid_file = a.dir.join("ping.pid");
     let path = pid_file.display().to_string().replace('\'', "''");
     let spawn = format!(
-        "$ping = Start-Process \"$env:SystemRoot\\System32\\PING.EXE\" -ArgumentList '-n','37','127.0.0.1' -WindowStyle Hidden -PassThru; [IO.File]::WriteAllText('{path}', [string]$ping.Id)"
+        "$program = Join-Path $env:SystemRoot 'System32\\PING.EXE'; $ping = Start-Process -FilePath $program -ArgumentList '-n','65','127.0.0.1' -WindowStyle Hidden -PassThru -ErrorAction Stop; [IO.File]::WriteAllText('{path}', [string]$ping.Id)"
     );
     let take_pid = || std::fs::read_to_string(&pid_file).unwrap().parse::<u32>().unwrap();
     let inspect = |pid| {
@@ -528,10 +1002,14 @@ async fn exec_timeout_kills_child_processes_of_the_shell() {
     let r = a
         .call(
             "exec.run",
-            json!({"command": format!("{spawn}; Start-Sleep -Seconds 30"), "timeout_ms": 3000}),
+            json!({"command": format!("{spawn}; Start-Sleep -Seconds 35"), "timeout_ms": 12000}),
         )
         .await;
     assert_eq!(r["timed_out"], true);
+    assert!(
+        pid_file.exists(),
+        "the fixture child must start before the timeout: {r}"
+    );
     let left = a.call("exec.run", json!({"command": inspect(take_pid())})).await;
     assert_eq!(left["stdout"].as_str().unwrap().trim(), "", "ping ลูกต้องถูกฆ่าไปด้วย");
 
@@ -849,14 +1327,17 @@ async fn pty_over_wss_and_closes_on_revoke() {
                 .into(),
         )
     };
-    ws.send(send(1, "pty.open", json!({}))).await.unwrap();
+    let shell = if cfg!(windows) { "cmd" } else { "sh" };
+    ws.send(send(1, "pty.open", json!({"shell":shell}))).await.unwrap();
 
-    let (mut pty_id, mut output, mut exit_seen) = (None::<String>, String::new(), false);
+    let (mut output, mut exit_seen) = (String::new(), false);
+    let mut command_sent = false;
+    let mut trailing = String::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while !exit_seen {
         let msg = tokio::time::timeout_at(deadline, ws.next())
             .await
-            .expect("หมดเวลารอ pty")
+            .unwrap_or_else(|_| panic!("PTY timed out. Output: {output:?}"))
             .unwrap()
             .unwrap();
         let Message::Text(text) = msg else { continue };
@@ -866,29 +1347,49 @@ async fn pty_over_wss_and_closes_on_revoke() {
                 let chunk = String::from_utf8_lossy(&B64.decode(v["params"]["data_b64"].as_str().unwrap()).unwrap())
                     .into_owned();
                 // ConPTY ถามตำแหน่งเคอร์เซอร์ (ESC[6n) แล้วรอคำตอบก่อนเริ่ม shell — xterm.js ตอบให้เอง แต่ test ต้องตอบเอง
-                if chunk.contains("\x1b[6n") {
-                    // pty_id รู้แล้วเสมอ เพราะ output มาหลังคำตอบของ pty.open
-                    ws.send(send(3, "pty.write", json!({"pty_id": pty_id, "data": "\x1b[1;1R"})))
+                let combined = format!("{trailing}{chunk}");
+                let id = v["params"]["pty_id"]
+                    .as_str()
+                    .expect("PTY output includes the terminal ID");
+                if combined.contains("\x1b[6n") {
+                    ws.send(send(3, "pty.write", json!({"pty_id": id, "data": "\x1b[1;1R"})))
                         .await
                         .unwrap();
                 }
+                trailing = combined
+                    .chars()
+                    .rev()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
                 output.push_str(&chunk);
+                if cfg!(windows) && !command_sent && output.contains('>') {
+                    ws.send(send(
+                        2,
+                        "pty.write",
+                        json!({"pty_id": id, "data": "echo synapta-pty-ok\rexit\r"}),
+                    ))
+                    .await
+                    .unwrap();
+                    command_sent = true;
+                }
             }
             Some("pty.exit") => exit_seen = true,
             _ if v["id"] == 1 => {
-                pty_id = Some(
-                    v["result"]["pty_id"]
-                        .as_str()
-                        .unwrap_or_else(|| panic!("pty.open: {v}"))
-                        .to_string(),
-                );
-                ws.send(send(
-                    2,
-                    "pty.write",
-                    json!({"pty_id": pty_id, "data": "echo synapta-pty-ok\rexit\r"}),
-                ))
-                .await
-                .unwrap();
+                let pty_id = v["result"]["pty_id"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("pty.open: {v}"));
+                if !cfg!(windows) {
+                    ws.send(send(
+                        2,
+                        "pty.write",
+                        json!({"pty_id": pty_id, "data": "echo synapta-pty-ok\rexit\r"}),
+                    ))
+                    .await
+                    .unwrap();
+                }
             }
             _ => {}
         }
