@@ -4750,7 +4750,8 @@ dependencies = [
 ]
 
 [[package]]
-10.3.24"
+name = "synapta-connect"
+version = "0.3.24"
 dependencies = [
  "anyhow",
  "axum",
