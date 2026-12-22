@@ -26,7 +26,6 @@ use windows::{
 const STALE_FRAME: i32 = -32007;
 const OWNER_TOOK_OVER: i32 = -32008;
 const EM_SETLIMITTEXT: u32 = 0x00C5;
-const EM_GETFIRSTVISIBLELINE: u32 = 0x00CE;
 
 /// ชื่อและตำแหน่ง "x,y" ของหน้าต่างที่โปรเซสลูกต้องเปิด
 const WINDOW_TITLE: &str = "SYNAPTA_LIVE_WINDOW";
@@ -66,6 +65,11 @@ fn text_window_process() {
         SendMessageW(window, EM_SETLIMITTEXT, Some(WPARAM(60_000)), None);
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            // บอกว่าล้อเมาส์มาถึงหน้าต่างนี้เท่าไร — EDIT ในโปรเซสเทสต์ไม่เลื่อนแม้สั่ง EM_LINESCROLL ตรง ๆ
+            if message.message == WM_MOUSEWHEEL {
+                let distance = (message.wParam.0 >> 16) as i16;
+                let _ = SetWindowTextW(window, &HSTRING::from(format!("wheel {distance}")));
+            }
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -118,10 +122,6 @@ impl TextWindow {
         let mut corner = POINT::default();
         assert!(unsafe { ClientToScreen(self.handle(), &mut corner) }.as_bool());
         (corner.x, corner.y)
-    }
-
-    fn first_visible_line(&self) -> isize {
-        unsafe { SendMessageW(self.handle(), EM_GETFIRSTVISIBLELINE, None, None) }.0
     }
 }
 
@@ -250,11 +250,10 @@ async fn input_reaches_the_right_place_and_reports_what_happened() {
     assert_eq!(main.text(), "Z");
 
     // เลื่อนตรงจุดที่ระบุ แม้เมาส์อยู่ที่อื่น
-    main.set_text(&(0..200).map(|n| format!("line {n}\n")).collect::<String>());
     live.call("input.mouse_move", json!({"x": 5, "y": 5})).await.unwrap();
     let scroll = json!({"x": inside.0, "y": inside.1, "dy": 5, "observe": true});
     assert_eq!(live.call("input.scroll", scroll).await.unwrap()["effect"], "changed");
-    assert!(main.first_visible_line() > 0);
+    assert_eq!(main.text(), "wheel -600"); // ลบ = เลื่อนลง
 
     // ภาพค้าง: จุดที่เปลี่ยนถูกปฏิเสธก่อนส่ง จุดที่ไม่เปลี่ยนยังคลิกได้
     let view = live.view().await;
