@@ -111,6 +111,17 @@ impl TextWindow {
         String::from_utf16_lossy(&buffer[..length as usize]).replace("\r\n", "\n")
     }
 
+    /// คำสั่ง input ตอบเมื่อ Windows รับ event แล้ว แอปอาจยังประมวลผลไม่ถึง จึงรอได้ไม่เกิน 2 วินาที
+    fn expect_text(&self, expected: &str) {
+        for _ in 0..40 {
+            if self.text() == expected {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(self.text(), expected);
+    }
+
     fn set_text(&self, text: &str) {
         let text = HSTRING::from(text.replace('\n', "\r\n"));
         unsafe { SendMessageW(self.handle(), WM_SETTEXT, None, Some(LPARAM(text.as_ptr() as isize))) };
@@ -222,7 +233,7 @@ async fn input_reaches_the_right_place_and_reports_what_happened() {
         )
         .await
         .unwrap();
-    assert_eq!(main.text(), typed);
+    main.expect_text(typed);
     assert_eq!(reply["effect"], "changed", "{:?}", reply["changed_area"]);
     assert!(reply["screen"]["view_id"].is_string() && reply["screen"]["data_b64"].is_string());
     main.set_text("");
@@ -230,8 +241,7 @@ async fn input_reaches_the_right_place_and_reports_what_happened() {
     let started = std::time::Instant::now();
     live.call("input.type", json!({"text": long})).await.unwrap();
     println!("typed 2000 characters in {:?}", started.elapsed());
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(main.text(), long);
+    main.expect_text(&long);
 
     // ปุ่มที่ไม่มีผล: เคอร์เซอร์กะพริบอย่างเดียวไม่นับว่าเปลี่ยน
     let nothing = live
@@ -247,13 +257,13 @@ async fn input_reaches_the_right_place_and_reports_what_happened() {
     let drag = json!({"x": left + 560, "y": top + 8, "to_x": left + 1, "to_y": top + 8, "observe": true});
     assert_eq!(live.call("input.drag", drag).await.unwrap()["effect"], "changed");
     live.call("input.type", json!({"text": "Z"})).await.unwrap();
-    assert_eq!(main.text(), "Z");
+    main.expect_text("Z");
 
     // เลื่อนตรงจุดที่ระบุ แม้เมาส์อยู่ที่อื่น
     live.call("input.mouse_move", json!({"x": 5, "y": 5})).await.unwrap();
     let scroll = json!({"x": inside.0, "y": inside.1, "dy": 5, "observe": true});
     assert_eq!(live.call("input.scroll", scroll).await.unwrap()["effect"], "changed");
-    assert_eq!(main.text(), "wheel -600"); // ลบ = เลื่อนลง
+    main.expect_text("wheel -600"); // ลบ = เลื่อนลง
 
     // ภาพค้าง: จุดที่เปลี่ยนถูกปฏิเสธก่อนส่ง จุดที่ไม่เปลี่ยนยังคลิกได้
     let view = live.view().await;
@@ -309,5 +319,5 @@ async fn input_reaches_the_right_place_and_reports_what_happened() {
     )
     .await
     .unwrap();
-    assert_eq!(main.text(), "own input\n");
+    main.expect_text("own input\n");
 }
