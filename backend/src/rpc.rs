@@ -27,6 +27,7 @@ pub const INTERNAL: i32 = -32000;
 pub const NOT_AVAILABLE: i32 = -32001; // เรียกผิดช่องทาง (เช่น pty ผ่าน HTTP)
 pub const CONFLICT: i32 = -32002; // สถานะไม่ตรง เช่น offset ผิด, checksum ไม่ตรง
 pub const BUSY: i32 = -32003; // ทรัพยากรเต็ม เช่น stream พร้อมกันครบแล้ว
+pub const UNKNOWN_RUN: i32 = -32006; // ไม่รู้จัก agent_run (ปิดไปแล้ว/คืนที่ไปแล้ว) — client เรียก agent.open ใหม่แล้วทำต่อได้
 
 impl RpcError {
     pub fn new(code: i32, message: impl Into<String>) -> RpcError {

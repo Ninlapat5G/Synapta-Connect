@@ -51,6 +51,9 @@ pub(crate) struct Status {
     exit_code: Option<i32>,
     error: Option<String>,
     output_truncated: bool,
+    /// บัญชีที่คำสั่งรันจริง (เจ้าของเครื่อง หรือบัญชี service เมื่อไม่มีใครล็อกอิน)
+    #[serde(default)]
+    run_as: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -71,7 +74,7 @@ fn save(dir: &Path, state: &Status) -> Res<()> {
     Ok(())
 }
 
-pub(crate) fn prepare(dir: &Path, spec: &Spec) -> Res<()> {
+pub(crate) fn prepare(dir: &Path, spec: &Spec, owner_account: bool) -> Res<()> {
     exec::shell_invocation(spec.shell.as_deref(), &spec.command)?;
     if spec.command.is_empty() || spec.command.len() > 24_000 || spec.command.contains('\0') {
         return Err(RpcError::invalid("The command must be 1–24000 bytes"));
@@ -84,9 +87,16 @@ pub(crate) fn prepare(dir: &Path, spec: &Spec) -> Res<()> {
         exit_code: None,
         error: None,
         output_truncated: false,
+        run_as: None,
     };
-    // The worker and Host share an OS account. Keep the command in a private file and discard it after loading.
-    crate::platform::write_private_for(&dir.join("request.json"), &serde_json::to_vec(spec)?, &[])?;
+    // The worker discards the command after loading it. A worker under the owner's account must be able to read and
+    // delete the file, so there the ACL of the jobs folder is the boundary (Workflow::share_with).
+    let request = dir.join("request.json");
+    if owner_account {
+        fsutil::write_json(&request, spec)?;
+    } else {
+        crate::platform::write_private(&request, &serde_json::to_vec(spec)?)?;
+    }
     save(dir, &state)
 }
 
@@ -116,15 +126,25 @@ pub(crate) fn spawn_worker(dir: &Path, binary: &Path) -> Res<()> {
             });
             Ok(())
         }
-        Err(error) => {
-            let mut state: Status = read(&dir.join("state.json"))?;
-            let _ = std::fs::remove_file(dir.join("request.json"));
-            state.phase = Phase::Failed;
-            state.error = Some(error.to_string());
-            state.finished_at = Some(now_secs());
-            save(dir, &state)
-        }
+        Err(error) => fail_start(dir, &error.to_string()),
     }
+}
+
+/// บันทึกว่างานเริ่มไม่ได้ — worker ที่มาช้ากว่านี้จะเห็นว่าไม่ใช่ Starting แล้วเลิกเอง
+pub(crate) fn fail_start(dir: &Path, reason: &str) -> Res<()> {
+    let worker = lock(dir)?;
+    if worker.try_lock().is_err() {
+        return Ok(()); // worker เริ่มแล้ว
+    }
+    let mut state: Status = read(&dir.join("state.json"))?;
+    if state.phase != Phase::Starting {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(dir.join("request.json"));
+    state.phase = Phase::Failed;
+    state.error = Some(reason.into());
+    state.finished_at = Some(now_secs());
+    save(dir, &state)
 }
 
 fn lock(dir: &Path) -> std::io::Result<File> {
@@ -318,6 +338,7 @@ pub async fn worker(dir: &Path) -> anyhow::Result<()> {
             std::fs::remove_file(request)?;
             state.phase = Phase::Running;
             state.started_at = Some(now_secs());
+            state.run_as = crate::platform::account();
             save(dir, &state)?;
             execute(dir, spec, &mut state).await
         }

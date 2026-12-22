@@ -10,7 +10,7 @@ use crate::{
     display::{self, HelperInfo},
     exec, proof, pty,
     rpc::{Res, RpcError, parse, to_value},
-    run_as,
+    run_as, workspace,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -215,6 +215,12 @@ async fn command(method: &str, params: Value, ptys: &pty::Registry, out: &mpsc::
         "pty.resize" => ptys.resize(parse(params)?).and_then(|_| ok()),
         "pty.close" => ptys.close(parse(params)?).and_then(|_| ok()),
         "helper.elevate" => elevate(),
+        "workflow.step" => {
+            let step = parse(params)?;
+            tokio::task::spawn_blocking(move || workspace::perform(step, Mode::Console, &std::env::current_exe()?))
+                .await??;
+            ok()
+        }
         other => Err(RpcError::new(
             crate::rpc::METHOD_NOT_FOUND,
             format!("helper ไม่รับ method '{other}'"),

@@ -53,6 +53,7 @@ pub mod update;
 #[cfg(windows)]
 pub mod winsvc;
 mod workflow;
+mod workspace;
 
 use config::{Config, Mode};
 use std::{future::Future, net::SocketAddr};

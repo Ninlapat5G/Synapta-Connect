@@ -406,8 +406,19 @@ async fn workflow_status(State(app): State<App>) -> Response {
 }
 
 async fn workflow_action(State(app): State<App>, Json(action): Json<crate::workflow::OwnerAction>) -> Response {
-    let workflow = app.workflow.clone();
-    match tokio::task::spawn_blocking(move || workflow.owner(action)).await {
+    let target = match &action {
+        crate::workflow::OwnerAction::DeleteBoard { .. } => match crate::run_as::target(&app).await {
+            Ok(target) => target,
+            Err(err) => return error(StatusCode::CONFLICT, "workflow", &err.message),
+        },
+        _ => crate::run_as::Target::Here,
+    };
+    let runtime = tokio::runtime::Handle::current();
+    let done = tokio::task::spawn_blocking(move || {
+        let perform = |step| runtime.block_on(crate::run_as::workflow_step(&app, &target, step));
+        app.workflow.owner(action, &perform)
+    });
+    match done.await {
         Ok(Ok(status)) => Json(status).into_response(),
         Ok(Err(err)) => error(StatusCode::CONFLICT, "workflow", &err.message),
         Err(err) => error(StatusCode::INTERNAL_SERVER_ERROR, "workflow", &err.to_string()),

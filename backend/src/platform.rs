@@ -178,6 +178,11 @@ pub mod win {
             .is_ok_and(|o| o.status.success())
     }
 
+    /// ให้ `account` อ่าน/เขียน/ลบทุกอย่างในโฟลเดอร์นี้ รวมของที่จะสร้างทีหลัง
+    pub fn share_directory(path: &std::path::Path, account: &str) -> bool {
+        icacls(path, &["/grant", &format!("{account}:(OI)(CI)M")])
+    }
+
     /// จำกัดไฟล์ให้บัญชีที่รัน + SYSTEM + Administrators (อ่านเขียนได้) และ `readers` (อ่านอย่างเดียว) เท่านั้น
     /// ตัดสิทธิ์ที่สืบทอดจากโฟลเดอร์แม่ ทำไม่สำเร็จก็แค่เตือน — ไฟล์ยังได้ ACL ของโฟลเดอร์ตามปกติ
     pub fn restrict_acl(path: &std::path::Path, readers: &[String]) {

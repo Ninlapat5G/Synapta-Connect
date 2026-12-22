@@ -3,10 +3,12 @@
 use crate::{
     auth::now_secs,
     config::Mode,
+    file_access::display_path,
     fsutil,
     hex::random_id,
     jobs,
     rpc::{BUSY, CONFLICT, NOT_AVAILABLE, Res, RpcError, parse, to_value},
+    workspace::{Step, remove_tree},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,6 +27,9 @@ const MAX_MEMBERS: usize = 32;
 const MAX_JOBS: usize = 256;
 const MAX_ACTIVE: usize = 8;
 const MAX_EVENTS: usize = 256;
+/// จำนวนเหตุการณ์ล่าสุดที่ส่งให้ agent / panel (โน้ตยาวได้ถึง 8 KB ต่อเหตุการณ์)
+const AGENT_EVENTS: usize = 30;
+const PANEL_EVENTS: usize = 12;
 const MAX_ARTIFACT: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -115,6 +120,14 @@ pub(crate) struct Workflow {
     state: Mutex<State>,
 }
 
+/// สิ่งที่กระดานต้องใช้จากเครื่องนี้ในคำขอหนึ่งครั้ง
+pub(crate) struct Host<'a> {
+    pub mode: Mode,
+    /// คำสั่งของคำขอนี้รันด้วยบัญชีเจ้าของผ่าน helper
+    pub owner_account: bool,
+    pub perform: &'a dyn Fn(Step) -> Res<()>,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub(crate) enum OwnerAction {
@@ -140,6 +153,9 @@ pub(crate) enum OwnerAction {
         revision: u64,
     },
     RotateInvite {
+        board_id: String,
+    },
+    DeleteBoard {
         board_id: String,
     },
 }
@@ -182,7 +198,8 @@ fn required(value: &str, max: usize, label: &str) -> Res<String> {
 
 impl Workflow {
     pub fn load(data_dir: &Path) -> std::io::Result<Self> {
-        let root = fs::canonicalize(data_dir)?.join("workflow");
+        // ไม่ใช้รูป \\?\ ที่ canonicalize คืนมา: cmd และเครื่องมือหลายตัวใช้เป็นโฟลเดอร์ทำงานหรือ TEMP ไม่ได้
+        let root = PathBuf::from(display_path(&fs::canonicalize(data_dir)?)).join("workflow");
         let state = match fs::read(root.join("state.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
@@ -192,6 +209,19 @@ impl Workflow {
             root,
             state: Mutex::new(state),
         })
+    }
+
+    /// service กับ helper ของเจ้าของใช้พื้นที่งานและผลลัพธ์ร่วมกัน — โฟลเดอร์ข้อมูลปกติเจ้าของเข้าไม่ได้
+    #[cfg(windows)]
+    pub fn share_with(&self, owner: &str) -> std::io::Result<()> {
+        for name in ["jobs", "workspaces"] {
+            let dir = self.root.join(name);
+            fs::create_dir_all(&dir)?;
+            if !crate::platform::win::share_directory(&dir, owner) {
+                tracing::warn!("ให้ {owner} ใช้ {} ไม่สำเร็จ — งานบนกระดานอาจเริ่มไม่ได้", dir.display());
+            }
+        }
+        Ok(())
     }
 
     fn write(&self, saved: &mut State, state: State) -> Res<()> {
@@ -232,27 +262,37 @@ impl Workflow {
         Ok(())
     }
 
+    /// งานที่จบแล้วและเก่าที่สุด — ลบเพื่อเปิดที่ให้งานใหม่เมื่อเต็ม
+    fn oldest_finished(&self, state: &State) -> Option<String> {
+        state
+            .jobs
+            .values()
+            .filter(|job| !self.active(&job.id))
+            .min_by_key(|job| job.created_at)
+            .map(|job| job.id.clone())
+    }
+
     fn board_view(&self, saved: &State, board: &Board, owner: bool, leader: bool) -> Value {
+        let shown = if owner { PANEL_EVENTS } else { AGENT_EVENTS };
+        let events = &board.events[board.events.len().saturating_sub(shown)..];
         json!({"id":board.id, "title":board.title, "source": if owner { board.source.as_ref() } else { None },
             "invite": (owner || leader).then_some(&board.invite), "lead":board.lead,
             "members":board.members.values().map(|member| json!({"id":member.id,"label":member.label})).collect::<Vec<_>>(),
-            "tasks":board.tasks.values().collect::<Vec<_>>(), "events": board.events,
+            "tasks":board.tasks.values().collect::<Vec<_>>(), "events": events,
             "jobs":saved.jobs.values().filter(|job| job.board == board.id).map(|job| self.job_view(job)).collect::<Vec<_>>()})
     }
 
     pub fn panel(&self) -> Value {
         let state = self.state.lock().unwrap();
-        // The status polled by the panel only needs recent events and the current board/job state.
-        json!({"boards": state.boards.values().map(|board| {
-            let mut view = self.board_view(&state, board, true, true);
-            if let Some(events) = view["events"].as_array_mut() { events.drain(..events.len().saturating_sub(12)); }
-            view
-        }).collect::<Vec<_>>()})
+        json!({"boards": state.boards.values().map(|board| self.board_view(&state, board, true, true)).collect::<Vec<_>>()})
     }
 
     fn create(state: &mut State, title: &str, source: Option<PathBuf>, member: Option<&Member>) -> Res<String> {
         if state.boards.len() >= MAX_BOARDS {
-            return Err(RpcError::new(BUSY, "Board limit reached"));
+            return Err(RpcError::new(
+                BUSY,
+                "Board limit reached. The owner can delete a finished board in the Connect panel",
+            ));
         }
         let title = required(title, 160, "title")?;
         let id = random_id(12);
@@ -276,7 +316,7 @@ impl Workflow {
         Ok(id)
     }
 
-    pub fn owner(&self, action: OwnerAction) -> Res<Value> {
+    pub fn owner(&self, action: OwnerAction, perform: &dyn Fn(Step) -> Res<()>) -> Res<Value> {
         let mut saved = self.state.lock().unwrap();
         let mut state = saved.clone();
         let value = match action {
@@ -353,6 +393,27 @@ impl Workflow {
                 board.invite = random_id(24);
                 json!({"invite":board.invite})
             }
+            OwnerAction::DeleteBoard { board_id } => {
+                let board = state.boards.remove(&board_id).ok_or_else(|| reject("Unknown board"))?;
+                let jobs: Vec<String> = board.tasks.values().flat_map(|task| task.jobs.clone()).collect();
+                let running =
+                    |id: &String| jobs::status(&self.job_dir(id)).is_ok_and(|status| status.phase.blocks_workspace());
+                if jobs.iter().any(running) {
+                    return Err(RpcError::new(BUSY, "Stop the jobs on this board before deleting it"));
+                }
+                // ลบพื้นที่งานก่อนบันทึก: ถ้าลบไม่ได้ กระดานยังอยู่ให้ลองใหม่
+                perform(Step::Remove {
+                    root: self.root.join("workspaces").join(&board_id),
+                    source: board.source,
+                })?;
+                state.jobs.retain(|_, job| job.board != board_id);
+                self.write(&mut saved, state)?;
+                for id in &jobs {
+                    discard(&self.job_dir(id));
+                }
+                discard(&self.root.join("artifacts").join(&board_id));
+                return Ok(json!({"deleted": board_id}));
+            }
         };
         self.write(&mut saved, state)?;
         Ok(value)
@@ -372,11 +433,10 @@ impl Workflow {
         actor: &Member,
         method: &str,
         params: Value,
-        mode: Mode,
-        binary: &Path,
+        host: &Host,
         active_controller: impl FnOnce() -> bool,
     ) -> Res<Value> {
-        if mode == Mode::Portable {
+        if host.mode == Mode::Portable {
             return Err(RpcError::new(NOT_AVAILABLE, "Workflows require the installed Host"));
         }
         let fields: Fields = parse(params)?;
@@ -409,6 +469,7 @@ impl Workflow {
         }
         let mut state = saved.clone();
         let mut launch = None;
+        let mut replaced = None;
         let value = match method {
             "board.create" => {
                 let id = Self::create(&mut state, &fields.title, None, Some(actor))?;
@@ -450,10 +511,11 @@ impl Workflow {
                     response["revision"] = json!(board.tasks[&job.task].revision);
                     return Ok(response);
                 }
-                if state.jobs.len() >= MAX_JOBS
-                    || state.jobs.values().filter(|job| self.active(&job.id)).count() >= MAX_ACTIVE
-                {
-                    return Err(RpcError::new(BUSY, "Host job limit reached"));
+                if state.jobs.values().filter(|job| self.active(&job.id)).count() >= MAX_ACTIVE {
+                    return Err(RpcError::new(
+                        BUSY,
+                        format!("{MAX_ACTIVE} jobs are already running on this Host"),
+                    ));
                 }
                 let task = board.tasks.get(&fields.task_id).ok_or_else(|| reject("Unknown task"))?;
                 edit(task, fields.revision, actor)?;
@@ -478,7 +540,7 @@ impl Workflow {
                         return Err(RpcError::new(BUSY, format!("TCP port {port} is occupied")));
                     }
                 }
-                let workspace = self.prepare_workspace(board, task)?;
+                let workspace = self.prepare_workspace(board, task, host)?;
                 let id = random_id(12);
                 fs::create_dir_all(self.root.join("jobs"))?;
                 let dir = self.job_dir(&id);
@@ -488,9 +550,10 @@ impl Workflow {
                         command: fields.command,
                         shell: fields.shell,
                         workspace,
-                        service: mode == Mode::Service,
+                        service: host.mode == Mode::Service && !host.owner_account,
                         ports: fields.ports.clone(),
                     },
+                    host.owner_account,
                 )?;
                 let job = Job {
                     id: id.clone(),
@@ -509,6 +572,19 @@ impl Workflow {
                 task.revision += 1;
                 let revision = task.revision;
                 event(board, &actor.id, "job.start", &fields.task_id, &id);
+                if state.jobs.len() >= MAX_JOBS
+                    && let Some(old) = self.oldest_finished(&state)
+                    && let Some(old) = state.jobs.remove(&old)
+                {
+                    if let Some(task) = state
+                        .boards
+                        .get_mut(&old.board)
+                        .and_then(|board| board.tasks.get_mut(&old.task))
+                    {
+                        task.jobs.retain(|id| *id != old.id);
+                    }
+                    replaced = Some(self.job_dir(&old.id));
+                }
                 state.jobs.insert(id.clone(), job);
                 launch = Some(dir);
                 json!({"id":id,"revision":revision,"phase":"starting"})
@@ -520,6 +596,7 @@ impl Workflow {
                     actor,
                     method,
                     fields,
+                    host,
                 )?
             }
         };
@@ -529,13 +606,18 @@ impl Workflow {
             }
             return Err(error);
         }
-        if let Some(dir) = launch {
-            jobs::spawn_worker(&dir, binary)?;
+        if let Some(dir) = replaced {
+            discard(&dir);
+        }
+        if let Some(dir) = launch
+            && let Err(error) = (host.perform)(Step::StartWorker { dir: dir.clone() })
+        {
+            jobs::fail_start(&dir, &error.message)?;
         }
         Ok(value)
     }
 
-    fn task_rpc(&self, board: &mut Board, actor: &Member, method: &str, args: Fields) -> Res<Value> {
+    fn task_rpc(&self, board: &mut Board, actor: &Member, method: &str, args: Fields, host: &Host) -> Res<Value> {
         if method == "task.create" {
             if board.tasks.len() >= MAX_TASKS {
                 return Err(RpcError::new(BUSY, "Task limit reached"));
@@ -587,7 +669,7 @@ impl Workflow {
                             && task.stage == Stage::Handoff
                             && task.handoff_to.as_deref() == Some(&actor.id)))
             })
-            .map(|task| self.prepare_workspace(board, task))
+            .map(|task| self.prepare_workspace(board, task, host))
             .transpose()?;
         let task = get_task(board, &args.task_id, args.revision)?;
         match method {
@@ -648,36 +730,23 @@ impl Workflow {
         }
         let mut value = to_value(&*task)?;
         if let Some(workspace) = workspace {
-            value["workspace"] = json!(crate::file_access::display_path(&workspace));
+            value["workspace"] = json!(display_path(&workspace));
         }
         event(board, &actor.id, method, &args.task_id, &args.note);
         Ok(value)
     }
 
-    fn prepare_workspace(&self, board: &Board, task: &Task) -> Res<PathBuf> {
+    fn prepare_workspace(&self, board: &Board, task: &Task, host: &Host) -> Res<PathBuf> {
         let workspace = self.task_dir(&board.id, &task.id);
         if workspace.is_dir() {
             return Ok(workspace);
         }
         let parent = workspace.parent().expect("workspace has parent");
         fs::create_dir_all(parent)?;
-        if let Some(source) = &board.source {
-            let result = std::process::Command::new("git")
-                .arg("-C")
-                .arg(crate::file_access::display_path(source))
-                .args(["worktree", "add", "--detach", "--"])
-                .arg(crate::file_access::display_path(&workspace))
-                .arg("HEAD")
-                .output()?;
-            if !result.status.success() {
-                return Err(RpcError::new(
-                    NOT_AVAILABLE,
-                    "Git could not create a task worktree from the configured repository",
-                ));
-            }
-        } else {
-            fs::create_dir(&workspace)?;
-        }
+        (host.perform)(Step::Create {
+            path: workspace.clone(),
+            source: board.source.clone(),
+        })?;
         Ok(workspace)
     }
 
@@ -759,6 +828,13 @@ fn edit(task: &Task, revision: u64, actor: &Member) -> Res<()> {
     Err(reject("Task changed or belongs to another agent. Call board.show"))
 }
 
+/// ลบผลของงานที่ไม่มีใครอ้างถึงแล้ว — ลบไม่ได้แค่เสียพื้นที่ดิสก์
+fn discard(dir: &Path) {
+    if let Err(error) = remove_tree(dir) {
+        tracing::warn!("ลบ {} ไม่สำเร็จ: {error}", dir.display());
+    }
+}
+
 fn event(board: &mut Board, actor: &str, kind: &str, task: &str, note: &str) {
     if board.events.len() >= MAX_EVENTS {
         board.events.remove(0);
@@ -806,11 +882,20 @@ mod tests {
             "Fixture",
         ]);
         let flow = Workflow::load(&dir).unwrap();
+        let perform = |step| crate::workspace::perform(step, Mode::Console, Path::new("unused"));
+        let host = Host {
+            mode: Mode::Console,
+            owner_account: false,
+            perform: &perform,
+        };
         let board = flow
-            .owner(OwnerAction::Create {
-                title: "Shared repository".into(),
-                source: Some(repo.display().to_string()),
-            })
+            .owner(
+                OwnerAction::Create {
+                    title: "Shared repository".into(),
+                    source: Some(repo.display().to_string()),
+                },
+                &perform,
+            )
             .unwrap();
         let id = board["id"].as_str().unwrap();
         let actor = Member {
@@ -818,10 +903,7 @@ mod tests {
             label: "Builder".into(),
             controller: "fixture".into(),
         };
-        let call = |method, params| {
-            flow.rpc(&actor, method, params, Mode::Console, Path::new("unused"), || true)
-                .unwrap()
-        };
+        let call = |method, params| flow.rpc(&actor, method, params, &host, || true).unwrap();
         call("board.join", json!({"invite":board["invite"]}));
         let claim = |title| {
             let task = call("task.create", json!({"board_id":id,"title":title}));
@@ -834,11 +916,97 @@ mod tests {
         fs::write(first.join("sample.txt"), "first change").unwrap();
         assert_eq!(fs::read_to_string(second.join("sample.txt")).unwrap(), "original");
         assert_eq!(fs::read_to_string(repo.join("sample.txt")).unwrap(), "original");
+        assert!(!first.to_string_lossy().starts_with(r"\\?\"));
+
+        flow.owner(OwnerAction::DeleteBoard { board_id: id.into() }, &perform)
+            .unwrap();
+        assert!(!first.exists() && !second.exists());
+        assert!(flow.panel()["boards"].as_array().unwrap().is_empty());
+        let worktrees = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&worktrees.stdout).matches("worktree ").count(),
+            1
+        );
         assert!(
             fs::canonicalize(&dir)
                 .unwrap()
                 .starts_with(fs::canonicalize(std::env::temp_dir()).unwrap())
         );
+        remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_full_job_list_replaces_the_oldest_finished_job_and_a_failed_start_is_recorded() {
+        let dir = std::env::temp_dir().join(format!("synapta-workflow-jobs-{}", random_id(8)));
+        fs::create_dir_all(&dir).unwrap();
+        let flow = Workflow::load(&dir).unwrap();
+        // Worker ที่เริ่มไม่ได้: ทุกงานจบทันทีเป็น failed
+        let perform = |step| match step {
+            Step::StartWorker { .. } => Err(RpcError::new(NOT_AVAILABLE, "helper is gone")),
+            other => crate::workspace::perform(other, Mode::Console, Path::new("unused")),
+        };
+        let host = Host {
+            mode: Mode::Console,
+            owner_account: false,
+            perform: &perform,
+        };
+        let actor = Member {
+            id: "builder".into(),
+            label: "Builder".into(),
+            controller: "fixture".into(),
+        };
+        let call = |method, params| flow.rpc(&actor, method, params, &host, || true).unwrap();
+        let board = call("board.create", json!({"title":"Many jobs"}));
+        let task = call("task.create", json!({"board_id":board["id"],"title":"Loop"}));
+        call(
+            "task.claim",
+            json!({"board_id":board["id"],"task_id":task["id"],"revision":1}),
+        );
+        let mut revision = json!(2);
+        let mut start = |number: usize| {
+            let job = call(
+                "job.start",
+                json!({"board_id":board["id"],"task_id":task["id"],"revision":revision,
+                    "request_id":number.to_string(),"command":"echo ok"}),
+            );
+            revision = job["revision"].clone();
+            job["id"].as_str().unwrap().to_owned()
+        };
+        let first = start(0);
+        let status = call("job.status", json!({"job_id":first}));
+        assert_eq!(status["status"]["phase"], "failed");
+        assert_eq!(status["status"]["error"], "helper is gone");
+        {
+            let mut state = flow.state.lock().unwrap();
+            state.jobs.get_mut(&first).unwrap().created_at = 0;
+            let template = state.jobs[&first].clone();
+            for number in state.jobs.len()..MAX_JOBS {
+                let id = format!("filler-{number}");
+                fs::create_dir_all(flow.job_dir(&id)).unwrap();
+                fs::copy(
+                    flow.job_dir(&first).join("state.json"),
+                    flow.job_dir(&id).join("state.json"),
+                )
+                .unwrap();
+                let job = Job {
+                    id: id.clone(),
+                    created_at: 1,
+                    ..template.clone()
+                };
+                state.jobs.insert(id, job);
+            }
+        }
+        let newest = start(1);
+        let state = flow.state.lock().unwrap();
+        assert_eq!(state.jobs.len(), MAX_JOBS);
+        assert!(state.jobs.contains_key(&newest) && !state.jobs.contains_key(&first));
+        assert!(!flow.job_dir(&first).exists());
+        drop(state);
         fs::remove_dir_all(dir).unwrap();
     }
 }

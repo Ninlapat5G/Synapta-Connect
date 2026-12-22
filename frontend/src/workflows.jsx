@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRightLeft, ClipboardList, FolderGit2, Plus, Square } from 'lucide-react';
+import { ArrowRightLeft, ClipboardList, FolderGit2, Plus, Square, Trash2 } from 'lucide-react';
 import { formatDate, routes } from './api';
 import { Button, Card, CopyButton, Field, SectionTitle, Status } from './ui';
 
@@ -21,7 +21,7 @@ function JobRow({ job, members, disabled, manage, confirm }) {
     <span className="font-mono text-muted" title={job.id}>{job.id.slice(0, 8)}</span>
     <span>{members[job.actor] || 'Agent'}</span>
     <Status tone={tone}>{label}</Status>
-    <span className="text-muted">{formatDate(job.created_at)}</span>
+    <span className="text-muted">{formatDate(job.created_at)}{job.status?.run_as && ` · บัญชี ${job.status.run_as}`}</span>
     {['starting', 'running'].includes(phase) && <Button icon={Square} disabled={disabled}
       onClick={() => confirm({ title: 'หยุดงาน', text: 'Worker จะหยุดคำสั่งและเก็บผลที่ได้ไว้', label: 'หยุดงาน', danger: true,
         run: () => manage({ action: 'cancel_job', job_id: job.id }) })}>หยุดงาน</Button>}
@@ -122,6 +122,10 @@ export function Workflows({ load, action, disabled, confirm, notify }) {
               run: () => manage({ action: 'rotate_invite', board_id: board.id }) })}>ออกรหัสใหม่</Button>
           </div>
           {board.source && <p title={board.source} className="mt-2 flex gap-2 text-sm text-muted [overflow-wrap:anywhere]"><FolderGit2 size={16} className="shrink-0" aria-hidden="true" />{board.source}</p>}
+          <Button className="mt-3" variant="danger" icon={Trash2} disabled={disabled || running > 0}
+            onClick={() => confirm({ title: `ลบกระดาน ${board.title}`, text: 'พื้นที่งาน ผลลัพธ์ และไฟล์ส่งมอบทั้งหมดของกระดานนี้จะถูกลบถาวร รวมถึงงานใน Git worktree ที่ยังไม่ได้ commit', label: 'ลบกระดาน', danger: true,
+              run: () => manage({ action: 'delete_board', board_id: board.id }) })}>ลบกระดาน</Button>
+          {running > 0 && <p className="mt-1 text-sm text-muted">หยุดงานที่รันอยู่ก่อนจึงจะลบได้</p>}
         </div>}
         <form className="grid gap-3" onSubmit={async event => {
           event.preventDefault();

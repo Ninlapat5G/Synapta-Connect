@@ -33,7 +33,7 @@ pub async fn dispatch(app: &App, ctx: &Ctx, method: &str, params: Value) -> Res<
     dispatch_run(app, ctx, None, None, method, params).await
 }
 
-pub(crate) async fn dispatch_run(
+pub async fn dispatch_run(
     app: &App,
     ctx: &Ctx,
     agent_run: Option<&str>,
@@ -74,13 +74,23 @@ pub(crate) async fn dispatch_run(
         let _activity = app.access.track(&ctx.session_id, agent_run, peer, "workflow");
         let host = app.clone();
         let method = method.to_owned();
+        // เลือกบัญชีก่อนล็อกกระดาน: อาจต้องรอเจ้าของกด UAC นานเป็นนาที
+        let target = match method.as_str() {
+            "task.claim" | "task.accept" | "job.start" => run_as::target(app).await?,
+            _ => run_as::Target::Here,
+        };
+        let runtime = tokio::runtime::Handle::current();
         return tokio::task::spawn_blocking(move || {
+            let perform = |step| runtime.block_on(run_as::workflow_step(&host, &target, step));
             host.workflow.rpc(
                 &actor,
                 &method,
                 params,
-                host.config.mode,
-                &std::env::current_exe()?,
+                &crate::workflow::Host {
+                    mode: host.config.mode,
+                    owner_account: matches!(target, run_as::Target::Owner),
+                    perform: &perform,
+                },
                 || host.auth.is_active(&actor.controller),
             )
         })

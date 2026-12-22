@@ -604,7 +604,7 @@ async fn two_paired_clients_queue_desktop_control_and_owner_can_take_over() {
     };
     assert_eq!(
         rpc(waiting, Some(holder_run), "desktop.status", json!({})).await["error"]["code"],
-        -32001
+        -32006
     );
     assert_eq!(rpc(&first, None, "input.key", json!({})).await["error"]["code"], -32001);
     assert_eq!(

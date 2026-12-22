@@ -96,9 +96,16 @@ impl AppState {
             settings.clone(),
             config.data_dir.clone(),
         ));
+        let workflow = crate::workflow::Workflow::load(&config.data_dir)?;
+        #[cfg(windows)]
+        if config.mode == Mode::Service
+            && let Some(owner) = settings.get().owner
+        {
+            workflow.share_with(&owner)?;
+        }
         Ok(Arc::new(AppState {
             access: crate::access::Access::load(&config.data_dir, config.mode)?,
-            workflow: Arc::new(crate::workflow::Workflow::load(&config.data_dir)?),
+            workflow: Arc::new(workflow),
             started: Instant::now(),
             display: Display::new(config.mode),
             panel: PanelSessions::load(&config.data_dir),

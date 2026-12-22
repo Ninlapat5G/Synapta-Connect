@@ -751,6 +751,64 @@ fn real_helper(s: &Svc) -> tokio::task::JoinHandle<()> {
     })
 }
 
+/// งานบนกระดานในโหมด service: พื้นที่งานและ worker ต้องมาจาก helper ของเจ้าของ ไม่ใช่บัญชี service
+#[tokio::test]
+async fn board_steps_go_through_the_owner_helper() {
+    let s = start(Mode::Service).await;
+    s.app.auth.open_pairing();
+    let (_, generation) = s.app.auth.begin_pairing().unwrap();
+    use base64::Engine;
+    let public_key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7u8; 32]);
+    let device = s.app.auth.complete_pairing(generation, &public_key, "Client").unwrap();
+    let ctx = synapta_connect::api::Ctx {
+        session_id: device.id,
+        ws: None,
+    };
+    let run = random_id(32);
+    let call = |method: &'static str, params: Value| {
+        synapta_connect::api::dispatch_run(&s.app, &ctx, Some(&run), None, method, params)
+    };
+    call("agent.open", json!({"label": "Builder"})).await.unwrap();
+    let board = call("board.create", json!({"title": "Service"})).await.unwrap()["id"].clone();
+    let task = call("task.create", json!({"board_id": board, "title": "Build"}))
+        .await
+        .unwrap()["id"]
+        .clone();
+    let claim = json!({"board_id": board, "task_id": task, "revision": 1});
+
+    // helper ปลอมจดขั้นตอนที่ service ส่งมา แล้วทำแทนเฉพาะการสร้างโฟลเดอร์
+    let token = s.file_token();
+    let nonce = random_id(16);
+    let (mut helper, _) = helper_handshake(&s, &nonce, &proof::make(token.trim(), proof::HELPER, &nonce))
+        .await
+        .unwrap();
+    let hello = json!({"hello": {"user": "owner", "session": 7, "version": "0.3.25"}}).to_string();
+    helper.send(Message::Text(hello.into())).await.unwrap();
+    wait_helper(&s, true).await;
+    let steps = tokio::spawn(async move {
+        let mut steps = vec![];
+        while steps.len() < 2 {
+            let message = helper.next().await.unwrap().unwrap();
+            let Message::Text(text) = message else { continue }; // service ส่ง Ping มาคั่นด้วย
+            let request: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(request["method"], "workflow.step");
+            if request["params"]["step"] == "create" {
+                std::fs::create_dir(request["params"]["path"].as_str().unwrap()).unwrap();
+            }
+            steps.push(request["params"]["step"].clone());
+            let reply = json!({"id": request["id"], "result": {"ok": true}}).to_string();
+            helper.send(Message::Text(reply.into())).await.unwrap();
+        }
+        steps
+    });
+    let claimed = call("task.claim", claim).await.unwrap();
+    assert!(std::path::Path::new(claimed["workspace"].as_str().unwrap()).is_dir());
+    let started =
+        json!({"board_id": board, "task_id": task, "revision": 2, "request_id": "once", "command": "echo ok"});
+    call("job.start", started).await.unwrap();
+    assert_eq!(steps.await.unwrap(), ["create", "start_worker"]);
+}
+
 /// เก็บ output ของ terminal จนเจอ `needle` หรือหมดเวลา
 async fn read_pty_until(inbox: &mut tokio::sync::mpsc::Receiver<String>, id: &str, needle: &str) -> String {
     use base64::Engine;

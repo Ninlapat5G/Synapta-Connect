@@ -16,6 +16,7 @@ use crate::{
     config::Mode,
     exec, hex,
     rpc::{INTERNAL, Res, RpcError, parse, to_value},
+    workspace::{self, Step},
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -24,7 +25,7 @@ use std::time::Duration;
 pub fn is_command_method(method: &str) -> bool {
     matches!(
         method,
-        "exec.run" | "pty.open" | "pty.write" | "pty.resize" | "pty.close" | "helper.elevate"
+        "exec.run" | "pty.open" | "pty.write" | "pty.resize" | "pty.close" | "helper.elevate" | "workflow.step"
     )
 }
 
@@ -32,17 +33,19 @@ const WHAT: &str = "รันคำสั่งด้วยบัญชีเจ
 /// เผื่อเวลาให้ helper ส่งผลกลับ นอกเหนือจากเวลาที่คำสั่งรันได้
 const EXEC_SLACK: Duration = Duration::from_secs(15);
 const PTY_TIMEOUT: Duration = Duration::from_secs(20);
+/// git ต้องแตกไฟล์ทั้ง repo ลงพื้นที่งานใหม่
+const STEP_TIMEOUT: Duration = Duration::from_secs(55);
 /// เวลาให้เจ้าของกดยืนยัน UAC บนหน้าจอ แล้ว helper ตัวใหม่ (administrator) ต่อเข้ามา
 const UAC_TIMEOUT: Duration = Duration::from_secs(150);
 const ELEVATED_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-enum Target {
+pub(crate) enum Target {
     /// โปรเซสนี้ (console = เจ้าของรันเองอยู่แล้ว · service = บัญชี service)
     Here,
     Owner,
 }
 
-async fn target(app: &App) -> Res<Target> {
+pub(crate) async fn target(app: &App) -> Res<Target> {
     if app.config.mode != Mode::Service {
         return Ok(Target::Here);
     }
@@ -132,6 +135,21 @@ pub async fn pty_open(app: &App, ws: &WsCtx, params: Value) -> Res<Value> {
                 }
             }
         }
+    }
+}
+
+/// ขั้นตอนของกระดานงาน รันด้วยบัญชีเดียวกับ exec
+pub(crate) async fn workflow_step(app: &App, target: &Target, step: Step) -> Res<()> {
+    match target {
+        Target::Here => {
+            let mode = app.config.mode;
+            tokio::task::spawn_blocking(move || workspace::perform(step, mode, &std::env::current_exe()?)).await?
+        }
+        Target::Owner => app
+            .display
+            .helper_call("workflow.step", to_value(step)?, STEP_TIMEOUT, WHAT)
+            .await
+            .map(|_| ()),
     }
 }
 

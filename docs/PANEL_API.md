@@ -50,6 +50,14 @@ panel **ไม่เปิดเอง** — ผู้ใช้สั่ง `syn
 ```
 `helper_connected=false` ขณะ `enabled=true` = ผู้ใช้ยังไม่ล็อกอิน/ helper ไม่ทำงาน → การจับภาพ/ส่ง input จะตอบ error `-32004` (ดู §4)
 
+### Agent หลายตัวและกระดานงาน (ตั้งแต่ v0.3.21)
+
+- `POST /api/v1/local/agent-access` — `{"action"}` = `enable`, `disable`, `pause`, `resume`, `take_over`, `release`, `forget` (`id`)
+- `GET /api/v1/local/workflow` — กระดาน งาน และ job ทั้งหมด
+- `POST /api/v1/local/workflow` — `{"action"}` = `create` (`title`, `source?`), `cancel_job` / `recover_job` (`job_id`),
+  `review_task` (`board_id`, `task_id`, `revision`, `accepted`), `reset_task` (`board_id`, `task_id`, `revision`),
+  `rotate_invite` (`board_id`), `delete_board` (`board_id`, 0.3.25+: ลบงาน ผลลัพธ์ และ worktree ทำได้เมื่อไม่มี job รันอยู่)
+
 ### QR สำหรับจับคู่
 
 เปิดรับการจับคู่ในหน้า **จับคู่อุปกรณ์** แล้วเลือก IP ของ LAN หรือ VPN ที่เครื่อง SynaptaCode เข้าถึงได้ เปิดหน้า **เพิ่มอุปกรณ์** ใน SynaptaCode แล้วสแกน QR และยืนยัน การกรอกรหัส 8 หลักยังใช้ได้ในหน้าเดิม Windows Portable แสดง QR กับรหัส 8 หลักหลังเปิดโปรแกรมและออกใหม่เมื่อรหัสหมดอายุ

@@ -5,10 +5,11 @@ use crate::{
     auth::now_secs,
     config::Mode,
     fsutil,
-    rpc::{BUSY, CONFLICT, NOT_AVAILABLE, Res, RpcError, parse},
+    rpc::{BUSY, CONFLICT, NOT_AVAILABLE, Res, RpcError, UNKNOWN_RUN, parse},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, VecDeque},
     io,
@@ -114,10 +115,13 @@ impl Access {
     }
 
     fn require_run<'a>(state: &'a Stored, controller: &str, handle: Option<&str>) -> Res<&'a Run> {
-        handle
-            .and_then(|handle| state.runs.get(handle))
+        let handle = handle
+            .ok_or_else(|| RpcError::new(NOT_AVAILABLE, "Open an agent run with this paired controller first"))?;
+        state
+            .runs
+            .get(handle)
             .filter(|run| run.controller == controller)
-            .ok_or_else(|| RpcError::new(NOT_AVAILABLE, "Open an agent run with this paired controller first"))
+            .ok_or_else(|| RpcError::new(UNKNOWN_RUN, "This agent run is closed. Call agent.open to continue"))
     }
 
     pub fn validate(&self, controller: &str, handle: &str) -> Res<()> {
@@ -132,6 +136,28 @@ impl Access {
             controller: run.controller.clone(),
             label: run.label.clone(),
         })
+    }
+
+    /// คืนที่ให้รอบงานใหม่เมื่อเต็ม: เอารอบที่เงียบนานที่สุดออก ยกเว้นรอบที่ถือจอ รอคิว หรือกำลังทำงาน
+    /// client ส่วนใหญ่ไม่เคยปิดรอบ (เซสชันที่ถูกปิดทิ้ง) ถ้าไม่คืนที่ แม้แต่ exec ก็จะถูกปฏิเสธเมื่อครบ MAX_RUNS
+    fn make_room(&self, state: &mut Stored) -> Res<()> {
+        if state.runs.len() < MAX_RUNS {
+            return Ok(());
+        }
+        let live = self.live.lock().unwrap();
+        let idle = state
+            .runs
+            .iter()
+            .filter(|(handle, _)| state.holder.as_ref() != Some(*handle) && !state.queue.contains(*handle))
+            .filter_map(|(handle, run)| {
+                let seen = live.seen.get(&(run.controller.clone(), Some(handle.clone())));
+                seen.is_none_or(|seen| seen.active.is_empty())
+                    .then(|| (seen.map_or(0, |seen| seen.at), handle.clone()))
+            })
+            .min();
+        let (_, handle) = idle.ok_or_else(|| RpcError::new(BUSY, "Agent run limit reached"))?;
+        state.runs.remove(&handle);
+        Ok(())
     }
 
     pub fn track<'a>(
@@ -226,10 +252,8 @@ impl Access {
                         }
                         return Ok(json!({"id": run.id}));
                     }
-                    if state.runs.len() >= MAX_RUNS {
-                        return Err(RpcError::new(BUSY, "Agent run limit reached"));
-                    }
-                    let id = crate::hex::random_id(12);
+                    self.make_room(state)?;
+                    let id = public_id(handle);
                     state.runs.insert(
                         handle.into(),
                         Run {
@@ -412,6 +436,12 @@ impl Access {
                     ));
                 }
                 if state.enabled {
+                    if handle.is_none() {
+                        return Err(RpcError::new(
+                            NOT_AVAILABLE,
+                            "เครื่องนี้เปิดคิวควบคุมจอของ Agent อยู่ ผู้ที่ไม่ได้เข้าคิวควบคุมจอไม่ได้ ปิดคิวในหน้า Synapta Connect ก่อนถ้าต้องการควบคุมเอง",
+                        ));
+                    }
                     Self::require_run(&state, &controller, handle.as_deref())?;
                     if state.holder.as_deref() != handle.as_deref() {
                         return Err(RpcError::new(BUSY, "This run does not hold desktop control"));
@@ -444,6 +474,12 @@ impl Access {
         })
         .await?
     }
+}
+
+/// ตัวตนที่คนอื่นเห็น (สมาชิกกระดาน) — คำนวณจาก handle เพื่อให้รอบที่ถูกคืนที่แล้วเปิดใหม่ยังเป็นสมาชิกคนเดิม
+fn public_id(handle: &str) -> String {
+    let digest = Sha256::digest(format!("synapta-connect/run-id/v1:{handle}"));
+    crate::hex::to_hex(&digest[..12])
 }
 
 fn input_allowed(app: &App) -> bool {
@@ -487,6 +523,36 @@ impl Drop for Activity<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_run_list_drops_the_quietest_run_but_never_one_using_the_screen() {
+        let dir = std::env::temp_dir().join(format!("synapta-access-{}", crate::hex::random_id(8)));
+        std::fs::create_dir(&dir).unwrap();
+        let access = Access::load(&dir, Mode::Console).unwrap();
+        let mut state = Stored::default();
+        for number in 0..MAX_RUNS {
+            let handle = format!("run-{number:02}");
+            let run = Run {
+                id: public_id(&handle),
+                controller: "pc".into(),
+                label: "agent".into(),
+            };
+            state.runs.insert(handle, run);
+        }
+        state.holder = Some("run-00".into());
+        state.queue.push_back("run-01".into());
+        let busy = access.track("pc", Some("run-02"), None, "exec");
+        drop(access.track("pc", Some("run-03"), None, "exec"));
+
+        access.make_room(&mut state).unwrap();
+        assert_eq!(state.runs.len(), MAX_RUNS - 1);
+        for kept in ["run-00", "run-01", "run-02", "run-03"] {
+            assert!(state.runs.contains_key(kept), "{kept}");
+        }
+        assert!(!state.runs.contains_key("run-04"));
+        drop(busy);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn service_restart_keeps_the_reservation_and_requires_helper_recovery() {

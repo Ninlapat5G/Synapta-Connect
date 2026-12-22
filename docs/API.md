@@ -105,10 +105,11 @@ client_confirm = HMAC-SHA256(key=K, "synapta-connect client" ‖ host_pubkey ‖
 | -32601 | ไม่มี method นี้ |
 | -32602 | params ผิด (รวมถึง path ที่ถูกปฏิเสธโดยกฎ path) |
 | -32000 | ผิดพลาดภายใน (ข้อความบอกสาเหตุ) |
-| -32001 | เรียกผิดช่องทาง (เช่น `pty.*` ผ่าน HTTP) |
+| -32001 | เรียกผิดช่องทาง (เช่น `pty.*` ผ่าน HTTP) หรือความสามารถนั้นใช้ไม่ได้ตอนนี้ (เช่น เจ้าของพักการควบคุมจอ) |
 | -32002 | สถานะไม่ตรง (offset ผิด, checksum ไม่ตรง, ไม่มี pty/transfer นั้น) |
 | -32003 | ทรัพยากรเต็ม (stream พร้อมกันครบ 3 อัน) |
 | -32004 | จับภาพหรือส่ง input ไม่ได้ พร้อมข้อความระบุสถานะของ helper หรือสาเหตุที่ Windows รับ input ไม่ได้ |
+| -32006 | ไม่รู้จัก agent run ที่ส่งมา (ปิดแล้ว หรือถูกคืนที่ให้ตัวอื่น) เรียก `agent.open` ด้วย run เดิมแล้วทำต่อได้ (0.3.25+) |
 
 HTTP นอก JSON-RPC (`/transfers`, `/files`, `/screen/stream`) ตอบ `{"error":{"code","message"}}` พร้อม status 400/409/429/500 ตาม code ข้างบน
 route ที่ต้องมีใบรับรองแต่ไม่มี → `401 client_certificate_required`
@@ -291,6 +292,26 @@ result: `{"format","mime","width","height","origin_x","origin_y","scale","data_b
 คำสั่ง input ทำทีละคำสั่ง และจะตอบ error `-32004` เมื่อเซสชันหรือ desktop รับ input ไม่ได้ หรือ Windows รับ event ไม่ครบ (อาจเกิดจาก UIPI)
 **ในโหมด Windows Service** (Session 0) การจับภาพและส่ง input ทำผ่าน helper ในเซสชันของเจ้าของเครื่องที่อนุญาตไว้เท่านั้น
 หากใช้ helper ไม่ได้ จะได้ error `-32004` พร้อมสาเหตุ (ดู `docs/SERVICE_AND_UPDATE.md` §4) โหมดนี้ไม่รองรับ MJPEG stream
+
+#### Agent หลายตัวบนเครื่องเดียว (ตั้งแต่ v0.3.21)
+หนึ่ง run = การทำงานหนึ่งรอบของ agent หนึ่งตัว client สุ่มรหัส 64 ตัว (hex ตัวเล็ก) แล้วส่งเป็น `agent_run` ข้าง ๆ `method` ใน JSON-RPC
+Host เก็บ run ได้ 64 รายการ เมื่อเต็มจะคืนที่ของ run ที่เงียบนานที่สุดซึ่งไม่ได้ถือหรือรอจอ (0.3.25+)
+
+| method | params | หมายเหตุ |
+|---|---|---|
+| `agent.capabilities` | – | ไม่ต้องมี run |
+| `agent.open` / `agent.close` | `{"label"}` / – | เปิดซ้ำด้วย run และชื่อเดิมได้ `id` เดิม |
+| `desktop.acquire` / `desktop.release` / `desktop.status` | – | คิวควบคุมจอ เริ่มส่ง input ได้เมื่อ `held` เป็นจริง และต้องแนบ `frame_id` ของภาพล่าสุด |
+| `board.create` / `board.join` / `board.list` / `board.show` | `title` / `invite` / – / `board_id` | |
+| `task.create` | `board_id, title, description?, dependencies?` | |
+| `task.claim` `task.report` `task.accept` `task.withdraw` `task.submit` `task.approve` `task.return` | `board_id, task_id, revision, note?` | `claim` และ `accept` คืน `workspace` |
+| `task.handoff` | เพิ่ม `target` (id สมาชิก) | |
+| `job.start` | `board_id, task_id, revision, command, request_id, shell?, ports?` | ตอบทันที ใช้ `request_id` เดิมถามงานเดิมได้ |
+| `job.status` / `job.output` / `job.cancel` | `job_id`, `stream?`, `offset?` | `status.run_as` = บัญชีที่รันจริง |
+| `artifact.publish` / `artifact.read` | `board_id, task_id, revision, path` / `board_id, task_id, artifact_id, offset?` | |
+
+งานรันพร้อมกันได้ 8 งาน เก็บประวัติ 256 งานแล้วแทนงานเก่าสุดที่จบแล้ว (0.3.25+)
+งานและ Git worktree ใช้บัญชีเดียวกับ `exec.run` (0.3.25+) ก่อนหน้านั้นโหมด Windows Service ใช้บัญชี service
 
 #### อุปกรณ์ที่จับคู่ (ใช้ชื่อ `session` ตามเดิม)
 | method | params | result |
