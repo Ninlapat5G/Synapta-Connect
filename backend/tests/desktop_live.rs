@@ -257,9 +257,11 @@ async fn input_reaches_the_right_place_and_reports_what_happened() {
 
     // ภาพค้าง: จุดที่เปลี่ยนถูกปฏิเสธก่อนส่ง จุดที่ไม่เปลี่ยนยังคลิกได้
     let view = live.view().await;
+    main.set_text("far"); // มุมซ้ายบน ห่างจากจุดคลิก
     live.call("input.click", click(json!({"view_id": view}))).await.unwrap();
     let view = live.view().await;
-    main.set_text("something else entirely\n".repeat(30).as_str());
+    let line = "something else ".repeat(4) + "\n";
+    main.set_text(&line.repeat(15)); // ทับจุดคลิก
     let refused = live
         .call("input.click", click(json!({"view_id": view})))
         .await
