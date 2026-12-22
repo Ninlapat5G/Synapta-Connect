@@ -768,7 +768,7 @@ async fn helper_socket(State(app): State<App>, headers: HeaderMap, ws: WebSocket
     let mut port = app.network.watch_panel_port();
     let mut response = ws.on_upgrade(move |socket| async move {
         tokio::select! {
-            _ = app.display.serve_helper(socket) => {}
+            _ = app.display.serve_helper(&app, socket) => {}
             _ = port.changed() => {}
         }
     });

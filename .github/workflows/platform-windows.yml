@@ -35,6 +35,8 @@ jobs:
         run: ./scripts/build-release.ps1 -Component Backend
       - name: Test Agent and pairing
         run: cargo test --locked --manifest-path backend/Cargo.toml
+      - name: Control the real desktop of this runner
+        run: cargo test --locked --manifest-path backend/Cargo.toml --test desktop_live input_reaches -- --ignored --nocapture
       - uses: actions/upload-artifact@v4
         with:
           name: synapta-connect-windows-x64

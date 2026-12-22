@@ -15,10 +15,17 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::Mutex,
+    time::{Duration, Instant},
 };
 
 const MAX_RUNS: usize = 64;
+/// รุ่นความสามารถของ input.*: 1 = view_id, observe, snapshot, drag, focus_window, scroll ตามจุด (0.3.26+)
+const DESKTOP_CONTROL: u32 = 1;
 const MAX_RECENT: usize = 128;
+/// เจ้าของเพิ่งกด Resume มือยังอยู่บนเมาส์ — ยังไม่นับว่ารับช่วง ไม่งั้นจะพักซ้ำทันที
+const RESUME_GRACE: Duration = Duration::from_secs(5);
+/// ครบเท่านี้แล้วบอก agent ให้เปลี่ยนวิธี
+const UNCHANGED_LIMIT: u32 = 3;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Run {
@@ -33,6 +40,8 @@ struct Stored {
     enabled: bool,
     paused: bool,
     needs_recovery: bool,
+    /// พักเพราะเจ้าของใช้เมาส์/คีย์บอร์ดเอง (ไม่ใช่กดปุ่มพัก)
+    paused_by_input: bool,
     holder: Option<String>,
     queue: VecDeque<String>,
     runs: BTreeMap<String, Run>,
@@ -44,12 +53,21 @@ struct Seen {
     source_ip: Option<std::net::IpAddr>,
     last: String,
     active: BTreeMap<String, usize>,
+    /// input ติดกันกี่ครั้งที่หน้าจอไม่เปลี่ยน
+    unchanged: u32,
+}
+
+/// สิทธิ์ส่ง input หนึ่งครั้ง ผูกกับภาพที่ผู้ถือจอเพิ่งเห็น
+struct Frame {
+    id: String,
+    view_id: Option<String>,
 }
 
 #[derive(Default)]
 struct Live {
     seen: BTreeMap<(String, Option<String>), Seen>,
-    frame: Option<String>,
+    frame: Option<Frame>,
+    resumed_at: Option<Instant>,
 }
 
 pub(crate) struct Access {
@@ -216,7 +234,7 @@ impl Access {
             }
         }
         json!({ "supported": app.config.mode != Mode::Portable, "enabled": stored.enabled, "paused": stored.paused,
-            "needs_recovery": stored.needs_recovery, "agents": rows })
+            "paused_by_input": stored.paused_by_input, "needs_recovery": stored.needs_recovery, "agents": rows })
     }
 
     pub async fn rpc(
@@ -231,7 +249,7 @@ impl Access {
             let state = self.stored.lock().unwrap();
             return Ok(
                 json!({"named_runs": true, "workflows": app.config.mode != Mode::Portable, "desktop_supported": app.config.mode != Mode::Portable,
-                "desktop_managed": state.enabled, "desktop_paused": state.paused}),
+                "desktop_managed": state.enabled, "desktop_paused": state.paused, "desktop_control": DESKTOP_CONTROL}),
             );
         }
         let _turn = self.turn.lock().await;
@@ -313,7 +331,13 @@ impl Access {
         {
             app.display.input_barrier().await?;
         }
+        if matches!(action, OwnerAction::Enable | OwnerAction::Resume) {
+            self.live.lock().unwrap().resumed_at = Some(Instant::now());
+        }
         self.update(|state| {
+            if !matches!(action, OwnerAction::Release | OwnerAction::Forget { .. }) {
+                state.paused_by_input = false;
+            }
             match action {
                 OwnerAction::Enable => {
                     state.enabled = true;
@@ -355,6 +379,21 @@ impl Access {
         })
     }
 
+    /// เจ้าของขยับเมาส์/กดปุ่มเอง: พักคิวแต่ให้ agent เดิมถือที่ไว้ เจ้าของกด Resume แล้วทำต่อได้
+    /// ไม่รอ `turn` เพราะ input ที่กำลังทำอยู่ตรวจสถานะไปแล้ว และตัวถัดไปต้องถูกปฏิเสธทันที
+    pub fn owner_took_over(&self) {
+        let paused = self.update(|state| {
+            if state.enabled && !state.paused && state.holder.is_some() {
+                state.paused = true;
+                state.paused_by_input = true;
+            }
+            Ok(())
+        });
+        if let Err(error) = paused {
+            tracing::warn!(reason = %error.message, "pause after owner input failed");
+        }
+    }
+
     pub async fn pause_if_managed(&self, app: &App) -> Res<()> {
         let enabled = self.stored.lock().unwrap().enabled;
         if enabled {
@@ -386,7 +425,16 @@ impl Access {
             return app.display.call(app, "screen.snapshot", params).await;
         }
         let permit = self.turn.lock().await;
+        let mut params = if params.is_null() { json!({}) } else { params };
+        remember(&mut params);
         let mut response = app.display.call(app, "screen.snapshot", params).await?;
+        self.grant_frame(app, controller, handle, &mut response);
+        drop(permit);
+        Ok(response)
+    }
+
+    /// ออก `frame_id` ให้ภาพที่ผู้ถือจอเพิ่งได้ ใช้ส่ง input ได้หนึ่งครั้ง
+    fn grant_frame(&self, app: &App, controller: &str, handle: Option<&str>, shot: &mut Value) {
         let state = self.stored.lock().unwrap();
         if state.enabled
             && !state.paused
@@ -395,12 +443,33 @@ impl Access {
             && Self::require_run(&state, controller, handle).is_ok()
             && app.auth.is_active(controller)
         {
-            let frame = crate::hex::random_id(16);
-            self.live.lock().unwrap().frame = Some(frame.clone());
-            response["frame_id"] = json!(frame);
+            let id = crate::hex::random_id(16);
+            shot["frame_id"] = json!(id);
+            let view_id = shot["view_id"].as_str().map(str::to_owned);
+            self.live.lock().unwrap().frame = Some(Frame { id, view_id });
         }
-        drop(permit);
-        Ok(response)
+    }
+
+    /// นับครั้งที่หน้าจอไม่เปลี่ยนติดกัน และเตือนเมื่อ agent ทำซ้ำโดยไม่ได้ผล
+    fn count_unchanged(&self, controller: &str, handle: Option<&str>, reply: &mut Value) {
+        let mut live = self.live.lock().unwrap();
+        let Some(seen) = live.seen.get_mut(&(controller.to_owned(), handle.map(str::to_owned))) else {
+            return;
+        };
+        match reply["effect"].as_str() {
+            Some("unchanged") => seen.unchanged += 1,
+            Some("changed") => seen.unchanged = 0,
+            _ => return,
+        }
+        if seen.unchanged > 0 {
+            reply["unchanged_count"] = json!(seen.unchanged);
+        }
+        if seen.unchanged >= UNCHANGED_LIMIT {
+            reply["warning"] = json!(format!(
+                "The last {} inputs did not change the screen. Stop repeating them: capture the screen and try another way.",
+                seen.unchanged
+            ));
+        }
     }
 
     pub async fn input(
@@ -429,6 +498,12 @@ impl Access {
             }
             let managed = {
                 let state = app.access.stored.lock().unwrap();
+                if state.paused_by_input {
+                    return Err(RpcError::new(
+                        NOT_AVAILABLE,
+                        "The owner is using this computer, so desktop control is paused until they press Resume in Synapta Connect",
+                    ));
+                }
                 if state.paused || state.needs_recovery {
                     return Err(RpcError::new(
                         NOT_AVAILABLE,
@@ -448,16 +523,26 @@ impl Access {
                     }
                     let frame = params.as_object_mut().and_then(|params| params.remove("frame_id"));
                     let current = app.access.live.lock().unwrap().frame.take();
-                    if current.is_none() || frame.as_ref().and_then(Value::as_str) != current.as_deref() {
-                        return Err(RpcError::new(
-                            CONFLICT,
-                            "Capture a fresh frame before sending desktop input",
-                        ));
+                    let current = current
+                        .filter(|current| frame.as_ref().and_then(Value::as_str) == Some(&current.id))
+                        .ok_or_else(|| {
+                            RpcError::new(CONFLICT, "Capture a fresh frame before sending desktop input")
+                        })?;
+                    if let Some(view_id) = current.view_id {
+                        params["view_id"] = json!(view_id);
+                    }
+                    if let Some(snapshot) = params.get_mut("snapshot") {
+                        remember(snapshot);
                     }
                 }
                 state.enabled
             };
-            if managed && app.config.mode == Mode::Service {
+            if let Some(params) = params.as_object_mut() {
+                let resumed = app.access.live.lock().unwrap().resumed_at;
+                let settled = resumed.is_none_or(|at| at.elapsed() >= RESUME_GRACE);
+                params.insert("watch_owner".into(), json!(managed && settled));
+            }
+            let mut result = if managed && app.config.mode == Mode::Service {
                 let result = app.display.ordered_input(&method, params).await;
                 if result
                     .as_ref()
@@ -470,7 +555,17 @@ impl Access {
                 result
             } else {
                 app.display.call(&app, &method, params).await
+            };
+            if let Ok(reply) = &mut result {
+                // การเลื่อนเมาส์เปล่า ๆ มักไม่เปลี่ยนจออยู่แล้ว
+                if method != "input.mouse_move" {
+                    app.access.count_unchanged(&controller, handle.as_deref(), reply);
+                }
+                if managed && let Some(shot) = reply.get_mut("screen") {
+                    app.access.grant_frame(&app, &controller, handle.as_deref(), shot);
+                }
             }
+            result
         })
         .await?
     }
@@ -480,6 +575,13 @@ impl Access {
 fn public_id(handle: &str) -> String {
     let digest = Sha256::digest(format!("synapta-connect/run-id/v1:{handle}"));
     crate::hex::to_hex(&digest[..12])
+}
+
+/// ขอให้ helper จำภาพนี้ไว้ตรวจก่อนส่ง input ครั้งถัดไป
+fn remember(snapshot: &mut Value) {
+    if let Some(snapshot) = snapshot.as_object_mut() {
+        snapshot.insert("remember".into(), json!(true));
+    }
 }
 
 fn input_allowed(app: &App) -> bool {

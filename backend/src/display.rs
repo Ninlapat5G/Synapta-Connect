@@ -38,8 +38,10 @@ pub fn is_display_method(method: &str) -> bool {
             | "input.mouse_move"
             | "input.click"
             | "input.scroll"
+            | "input.drag"
             | "input.type"
             | "input.key"
+            | "input.focus_window"
     )
 }
 
@@ -48,9 +50,7 @@ pub async fn execute(method: &str, params: Value) -> Res<Value> {
     match method {
         "screen.list" => tokio::task::spawn_blocking(screen::list).await?,
         "screen.snapshot" => screen::snapshot(parse(params)?).await,
-        "input.mouse_move" | "input.click" | "input.scroll" | "input.type" | "input.key" => {
-            input::rpc(method, params).await
-        }
+        method if method.starts_with("input.") && is_display_method(method) => input::rpc(method, params).await,
         other => Err(RpcError::new(
             crate::rpc::METHOD_NOT_FOUND,
             format!("helper ไม่รับ method '{other}'"),
@@ -278,7 +278,7 @@ impl Display {
     }
 
     /// ฝั่ง service ของ WebSocket ที่ helper ต่อเข้ามา — ทีละ helper (ตัวที่สองถูกปฏิเสธจนกว่าตัวแรกจะหลุด)
-    pub async fn serve_helper(&self, socket: WebSocket) {
+    pub async fn serve_helper(&self, app: &App, socket: WebSocket) {
         let (mut sink, mut stream) = socket.split();
         let hello = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
         let info = match hello {
@@ -319,10 +319,14 @@ impl Display {
                 msg = stream.next() => match msg {
                     Some(Ok(Message::Text(text))) => {
                         let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-                        // notification (ไม่มี id) จาก helper มีแค่ output/จบของ terminal
+                        // notification (ไม่มี id) จาก helper: output/จบของ terminal และเจ้าของรับช่วงหน้าจอ
                         if v["id"].is_null() {
-                            if let Some(method @ ("pty.output" | "pty.exit")) = v["method"].as_str() {
-                                self.forward_pty(method, text.to_string(), &v["params"]).await;
+                            match v["method"].as_str() {
+                                Some(method @ ("pty.output" | "pty.exit")) => {
+                                    self.forward_pty(method, text.to_string(), &v["params"]).await;
+                                }
+                                Some("owner.takeover") => app.access.owner_took_over(),
+                                _ => {}
                             }
                             continue;
                         }

@@ -552,7 +552,9 @@ fn uninstall_steps(out: &Out, keep_data: bool) -> usize {
         }
         Ok(())
     });
-    run("stop_clients", &mut || stop_clients(&exe));
+    run("stop_clients", &mut || {
+        stop_clients(&exe, r"helper(\s+--handoff)?|desktop|panel\s+--gui")
+    });
     run("watchdog", &mut || {
         if run_tool("schtasks.exe", &["/Query", "/TN", WATCHDOG_TASK]).is_ok() {
             run_tool("schtasks.exe", &["/Delete", "/TN", WATCHDOG_TASK, "/F"])?;
@@ -602,10 +604,23 @@ fn uninstall_steps(out: &Out, keep_data: bool) -> usize {
     failures
 }
 
-/// ปิด helper และ Desktop ที่ใช้ exe ที่กำลังจะถูกแทนที่หรือถอนการติดตั้ง
-fn stop_clients(exe: &Path) -> Result<(), String> {
+/// โปรแกรมของผู้ใช้ที่ต้องปิดก่อน `upgrade` สลับไฟล์ (regex ของอาร์กิวเมนต์)
+///
+/// บั๊กจริง (app01, 0.3.24 → 0.3.25): เดิมปิด helper ด้วย แต่ service เปิดโปรแกรมในเซสชันเจ้าของไม่ได้ เครื่องจึงไม่มี
+/// helper จนเจ้าของเปิดหน้าโปรแกรมเอง — helper ตั้งแต่ 0.3.15 เปลี่ยนตัวเองเป็นรุ่นใหม่ได้ จึงปล่อยไว้
+/// ยกเว้นลงรุ่นเดิมซ้ำ ซึ่ง helper ไม่เห็นว่ามีรุ่นใหม่ (`newer_version_installed` ใน helper.rs)
+fn clients_to_stop(installed: Version, new: Version) -> &'static str {
+    if installed >= Version(0, 3, 15) && installed != new {
+        r"desktop|panel\s+--gui"
+    } else {
+        r"helper(\s+--handoff)?|desktop|panel\s+--gui"
+    }
+}
+
+/// ปิดโปรแกรมของผู้ใช้ที่ใช้ exe ที่กำลังจะถูกแทนที่หรือถอนการติดตั้ง
+fn stop_clients(exe: &Path, arguments: &str) -> Result<(), String> {
     let script = format!(
-        "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter \"Name='{EXE_NAME}' OR Name LIKE 'synapta-connect.exe.%'\" | Where-Object {{ ($_.ExecutablePath -eq '{0}' -or $_.ExecutablePath -like '{0}.*') -and $_.ProcessId -ne {1} -and $_.CommandLine -match '\\s(helper(\\s+--handoff)?|desktop|panel\\s+--gui)\\s*$' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}",
+        "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter \"Name='{EXE_NAME}' OR Name LIKE 'synapta-connect.exe.%'\" | Where-Object {{ ($_.ExecutablePath -eq '{0}' -or $_.ExecutablePath -like '{0}.*') -and $_.ProcessId -ne {1} -and $_.CommandLine -match '\\s({arguments})\\s*$' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}",
         exe.display().to_string().replace('\'', "''"),
         std::process::id(),
     );
@@ -665,7 +680,11 @@ pub fn upgrade(json: bool) -> i32 {
 
     let timing = installer::Timing::default();
     let swapped = step(&out, "stop_services", || host::stop_service(AGENT_SERVICE))
-        .and_then(|_| step(&out, "stop_clients", || stop_clients(&exe)))
+        .and_then(|_| {
+            step(&out, "stop_clients", || {
+                stop_clients(&exe, clients_to_stop(installed, current))
+            })
+        })
         .and_then(|_| {
             step(&out, "backup", || {
                 std::fs::copy(&exe, &backup)
@@ -780,4 +799,20 @@ pub fn status(json: bool) -> i32 {
         println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
     }
     if report["health"].is_null() { 1 } else { 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_upgrade_leaves_a_helper_that_can_replace_itself() {
+        let new = Version(0, 3, 26);
+        assert!(!clients_to_stop(Version(0, 3, 25), new).contains("helper"));
+        assert!(clients_to_stop(Version(0, 3, 14), new).contains("helper"));
+        assert!(
+            clients_to_stop(new, new).contains("helper"),
+            "it would not notice a same-version reinstall"
+        );
+    }
 }

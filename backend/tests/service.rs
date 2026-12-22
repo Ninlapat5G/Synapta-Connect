@@ -608,6 +608,8 @@ async fn helper_only_accepts_display_methods() {
         "input.type",
         "input.scroll",
         "input.mouse_move",
+        "input.drag",
+        "input.focus_window",
     ] {
         assert!(is_display_method(m), "{m}");
     }
@@ -617,6 +619,7 @@ async fn helper_only_accepts_display_methods() {
         "pty.open",
         "session.revoke",
         "system.profile",
+        "input.unknown",
         "",
     ] {
         assert!(!is_display_method(m), "{m}");
@@ -807,6 +810,131 @@ async fn board_steps_go_through_the_owner_helper() {
         json!({"board_id": board, "task_id": task, "revision": 2, "request_id": "once", "command": "echo ok"});
     call("job.start", started).await.unwrap();
     assert_eq!(steps.await.unwrap(), ["create", "start_worker"]);
+}
+
+/// คิวควบคุมจอผ่าน helper: ภาพผูกกับ input ถัดไป, ผลที่ไม่เปลี่ยนถูกนับ และเจ้าของขยับเมาส์แล้วคิวพักเอง
+#[tokio::test]
+async fn managed_input_is_tied_to_the_last_view_and_stops_when_the_owner_moves() {
+    let s = start(Mode::Service).await;
+    s.app.settings.update(|st| st.screen_input.enabled = true).unwrap();
+    s.app.auth.open_pairing();
+    let (_, generation) = s.app.auth.begin_pairing().unwrap();
+    use base64::Engine;
+    let public_key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7u8; 32]);
+    let device = s.app.auth.complete_pairing(generation, &public_key, "Client").unwrap();
+    let ctx = synapta_connect::api::Ctx {
+        session_id: device.id,
+        ws: None,
+    };
+    let run = random_id(32);
+    let call = |method: &'static str, params: Value| {
+        synapta_connect::api::dispatch_run(&s.app, &ctx, Some(&run), None, method, params)
+    };
+
+    // helper ปลอม: จด params ที่ได้รับ และส่ง notification เมื่อเทสต์สั่ง
+    let token = s.file_token();
+    let nonce = random_id(16);
+    let (mut helper, _) = helper_handshake(&s, &nonce, &proof::make(token.trim(), proof::HELPER, &nonce))
+        .await
+        .unwrap();
+    let hello = json!({"hello": {"user": "owner", "session": 7, "version": "9.9.9", "ordered_input": true}});
+    helper.send(Message::Text(hello.to_string().into())).await.unwrap();
+    wait_helper(&s, true).await;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let (owner_moves, mut moved) = tokio::sync::mpsc::channel::<()>(1);
+    let log = seen.clone();
+    let helper = tokio::spawn(async move {
+        let mut views = 0;
+        loop {
+            tokio::select! {
+                Some(()) = moved.recv() => {
+                    let notice = json!({"method": "owner.takeover", "params": null}).to_string();
+                    helper.send(Message::Text(notice.into())).await.unwrap();
+                }
+                message = helper.next() => {
+                    let Some(Ok(message)) = message else { break };
+                    let Message::Text(text) = message else { continue };
+                    let request: Value = serde_json::from_str(&text).unwrap();
+                    log.lock().unwrap().push(request.clone());
+                    views += 1;
+                    let shot = json!({"width": 10, "view_id": format!("view-{views}")});
+                    let result = match request["method"].as_str().unwrap() {
+                        "screen.snapshot" => shot,
+                        "helper.input_barrier" => json!({"ok": true}),
+                        _ if request["params"]["snapshot"].is_null() => json!({"ok": true, "effect": "unchanged"}),
+                        _ => json!({"ok": true, "effect": "unchanged", "screen": shot}),
+                    };
+                    let reply = json!({"id": request["id"], "result": result}).to_string();
+                    helper.send(Message::Text(reply.into())).await.unwrap();
+                }
+            }
+        }
+    });
+    let last = || seen.lock().unwrap().last().unwrap()["params"].clone();
+
+    assert_eq!(
+        call("agent.capabilities", json!({})).await.unwrap()["desktop_control"],
+        1
+    );
+    call("agent.open", json!({"label": "Builder"})).await.unwrap();
+    let owner = |action: &'static str| {
+        s.http
+            .post(format!("{}/api/v1/local/agent-access", s.base))
+            .header("X-Synapta-Local", token.trim())
+            .json(&json!({"action": action}))
+            .send()
+    };
+    assert_eq!(owner("enable").await.unwrap().status(), 200);
+    assert_eq!(call("desktop.acquire", json!({})).await.unwrap()["held"], true);
+
+    // ภาพที่ผู้ถือจอได้ถูกจำไว้ และ input ถัดไปถูกตรวจกับภาพนั้น ไม่ว่า client จะอ้างอะไรมา
+    let shot = call("screen.snapshot", Value::Null).await.unwrap();
+    assert_eq!(last()["remember"], true);
+    let click = json!({"x": 1, "y": 2, "frame_id": shot["frame_id"], "view_id": "forged", "snapshot": {}});
+    let reply = call("input.click", click).await.unwrap();
+    assert_eq!(last()["view_id"], shot["view_id"]);
+    assert_eq!(last()["snapshot"]["remember"], true);
+    assert_eq!(last()["watch_owner"], false, "the owner just pressed Enable");
+    assert_eq!(reply["unchanged_count"], 1);
+
+    // ภาพที่แนบกลับมาใช้ส่ง input ต่อได้เลย และครบสามครั้งแล้วต้องเตือน
+    let next = json!({"key": "a", "frame_id": reply["screen"]["frame_id"], "snapshot": null});
+    let reply = call("input.key", next).await.unwrap();
+    assert!(reply["warning"].is_null() && reply["unchanged_count"] == 2, "{reply}");
+    assert!(reply["screen"].is_null(), "snapshot: null asks for no image");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let shot = call("screen.snapshot", json!({})).await.unwrap();
+    let reply = call("input.key", json!({"key": "a", "frame_id": shot["frame_id"]}))
+        .await
+        .unwrap();
+    assert_eq!(reply["unchanged_count"], 3);
+    assert!(reply["warning"].is_string());
+    assert_eq!(last()["watch_owner"], true);
+
+    // เจ้าของขยับเมาส์: พักทันที คนถือเดิมยังอยู่ และทำต่อได้หลัง Resume ด้วยภาพใหม่เท่านั้น
+    let shot = call("screen.snapshot", json!({})).await.unwrap();
+    owner_moves.send(()).await.unwrap();
+    let paused = async {
+        while call("agent.capabilities", json!({})).await.unwrap()["desktop_paused"] != true {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), paused).await.unwrap();
+    let after = json!({"key": "a", "frame_id": shot["frame_id"]});
+    let error = call("input.key", after.clone()).await.unwrap_err();
+    assert!(
+        error.code == -32001 && error.message.contains("Resume"),
+        "{}",
+        error.message
+    );
+    let panel: Value = owner("resume").await.unwrap().json().await.unwrap();
+    assert_eq!(
+        (&panel["paused"], &panel["paused_by_input"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(call("desktop.status", json!({})).await.unwrap()["held"], true);
+    assert_eq!(call("input.key", after).await.unwrap_err().code, -32002);
+    helper.abort();
 }
 
 /// เก็บ output ของ terminal จนเจอ `needle` หรือหมดเวลา

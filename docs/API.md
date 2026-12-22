@@ -123,7 +123,7 @@ route ที่ต้องมีใบรับรองแต่ไม่ม�
 | `POST /terminal/exec` | `exec.run` |
 | `wss …/terminal/pty` | `wss …/api/v1/ws` + `pty.open/write/resize/close` |
 | `GET /screen/snapshot` | `screen.snapshot` (ผลเป็น base64 ใน JSON) |
-| `POST /input/send` | `input.mouse_move / click / scroll / type / key` |
+| `POST /input/send` | `input.mouse_move / click / scroll / drag / type / key / focus_window` |
 | `POST /files/upload` | `transfer.begin` → `PUT /transfers/{id}` → `transfer.finish` |
 | `GET /files/download` | `transfer.stat` + `GET /api/v1/files?path=` |
 | `POST /auth/spake2-handshake` | ตรงกัน (สองขั้น §3) |
@@ -284,12 +284,26 @@ result: `{"format","mime","width","height","origin_x","origin_y","scale","data_b
 |---|---|
 | `input.mouse_move` | `{"x", "y"}` (พิกัด virtual desktop) |
 | `input.click` | `{"x"?, "y"?, "button"?: "left"\|"right"\|"middle", "double"?: bool}` (ไม่ใส่ x,y = ตำแหน่งเมาส์ปัจจุบัน) |
-| `input.scroll` | `{"dy"?, "dx"?}` (บวก = ลง/ขวา) |
-| `input.type` | `{"text"}` (รองรับ Unicode/ไทย) |
+| `input.scroll` | `{"dy"?, "dx"?, "x"?, "y"?}` (บวก = ลง/ขวา · ใส่ x,y = เลื่อนตรงจุดนั้น 0.3.26+) |
+| `input.drag` | `{"x", "y", "to_x", "to_y", "button"?, "duration_ms"?: 100-5000}` (0.3.26+) |
+| `input.focus_window` | `{"window_id"?}` หรือ `{"window_pid"?}` / `{"window_title"?}` ดึงหน้าต่างขึ้นหน้าสุดและคืนจากการย่อ (0.3.26+ เฉพาะ Windows) |
+| `input.type` | `{"text"}` (รองรับ Unicode/ไทย · ส่งเป็นชุดเล็กเพื่อไม่ให้ตัวอักษรหาย 500 ตัวแรกใช้ราว 15 ms ต่อตัว ข้อความยาวกว่านั้นใช้ไม่เกินราว 8 วินาที) |
 | `input.key` | `{"key", "modifiers"?: ["ctrl","alt","shift","meta"]}` — `key` = `enter tab escape backspace delete space up down left right home end pageup pagedown f1…f12` หรืออักขระตัวเดียว |
 
 ผลสำเร็จ `{"ok": true}` บน Windows หมายถึงระบบรับ event เข้าคิว ให้ตรวจผลที่หน้าจอเมื่อต้องยืนยันว่าแอปปลายทางตอบสนอง
 คำสั่ง input ทำทีละคำสั่ง และจะตอบ error `-32004` เมื่อเซสชันหรือ desktop รับ input ไม่ได้ หรือ Windows รับ event ไม่ครบ (อาจเกิดจาก UIPI)
+
+**รู้ผลจริงของ input (0.3.26+)** ใส่เพิ่มได้กับ `input.*` ทุกคำสั่ง ดูว่า host รองรับจาก `agent.capabilities` → `desktop_control: 1`
+
+| param | ผล |
+|---|---|
+| `view_id` | ขอจาก `screen.snapshot` ด้วย `"remember": true` ก่อนส่ง input จะเทียบจอ 160×120 รอบจุดคลิกกับภาพนั้น (คีย์บอร์ด = หน้าต่างหน้าสุดต้องเป็นอันเดิม) ไม่ตรง → error `-32007` และ**ยังไม่ได้ส่ง input** ให้จับภาพใหม่ · จุดที่ขยับไม่หยุด เช่นวิดีโอ จะไม่ถูกขวาง |
+| `"observe": true` | รอดูไม่เกินราว 0.7 วินาที แล้วคืน `effect`: `changed` \| `unchanged` \| `unknown` (จับภาพไม่ได้), `focused` (`id, pid, title`) และ `changed_area` ถ้ามี |
+| `snapshot` | params แบบ `screen.snapshot` ได้ภาพหลังทำเสร็จใน `screen` (จับไม่ได้ = `screen_error` โดย input ส่งไปแล้ว) |
+
+`effect` นับเฉพาะการเปลี่ยนในหน้าต่างที่ใช้งานและรอบเมาส์ ไม่นับเคอร์เซอร์กะพริบ `unchanged` เป็นสัญญาณ ไม่ใช่ error
+ผลเป็น `unchanged` ติดกันจะมี `unchanged_count` และเมื่อครบ 3 ครั้งมี `warning` ให้เปลี่ยนวิธี
+
 **ในโหมด Windows Service** (Session 0) การจับภาพและส่ง input ทำผ่าน helper ในเซสชันของเจ้าของเครื่องที่อนุญาตไว้เท่านั้น
 หากใช้ helper ไม่ได้ จะได้ error `-32004` พร้อมสาเหตุ (ดู `docs/SERVICE_AND_UPDATE.md` §4) โหมดนี้ไม่รองรับ MJPEG stream
 
@@ -309,6 +323,12 @@ Host เก็บ run ได้ 64 รายการ เมื่อเต็�
 | `job.start` | `board_id, task_id, revision, command, request_id, shell?, ports?` | ตอบทันที ใช้ `request_id` เดิมถามงานเดิมได้ |
 | `job.status` / `job.output` / `job.cancel` | `job_id`, `stream?`, `offset?` | `status.run_as` = บัญชีที่รันจริง |
 | `artifact.publish` / `artifact.read` | `board_id, task_id, revision, path` / `board_id, task_id, artifact_id, offset?` | |
+
+เมื่อเปิดคิวควบคุมจอ `frame_id` ผูกกับภาพที่ผู้ถือจอเพิ่งได้ จึงตรวจภาพค้างให้เอง (error `-32007`) และภาพใน `screen` มี `frame_id` ใช้ต่อได้เลย (0.3.26+)
+**เจ้าของใช้เมาส์/คีย์บอร์ดเอง** ระหว่างที่มี agent ควบคุมจอ → คิวพักทันที agent เดิมยังถือที่ไว้จนเจ้าของกด Resume (0.3.26+)
+input ที่กำลังส่งอยู่หยุดกลางทางด้วย error `-32008` พร้อมบอกว่าทำไปถึงไหน · เฝ้าเฉพาะช่วงที่ agent ส่ง input (และอีก 2 นาทีหลังครั้งล่าสุด)
+ไม่อ่านว่ากดปุ่มอะไร · input จากโปรแกรมรีโมตอื่น เช่น AnyDesk นับเป็นเจ้าของ · หลัง Enable/Resume มีเวลา 5 วินาทีให้ปล่อยมือจากเมาส์
+ข้อจำกัด: helper ที่ไม่ได้เป็น administrator มองไม่เห็น input ในหน้าต่างที่เป็น administrator
 
 งานรันพร้อมกันได้ 8 งาน เก็บประวัติ 256 งานแล้วแทนงานเก่าสุดที่จบแล้ว (0.3.25+)
 งานและ Git worktree ใช้บัญชีเดียวกับ `exec.run` (0.3.25+) ก่อนหน้านั้นโหมด Windows Service ใช้บัญชี service

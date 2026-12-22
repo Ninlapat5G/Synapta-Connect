@@ -65,6 +65,7 @@ export function AgentActivity({ access, disabled, action, confirm }) {
           {holder ? `ผู้ถือสิทธิ์ ${holder.agent} จาก ${holder.client || holder.controller_id}` : access.enabled ? 'ตอนนี้ไม่มีผู้ถือสิทธิ์ควบคุมจอ' : 'เปิดคิวร่วมเมื่อ client ทุกตัวที่ต้องควบคุมจอรองรับ Agent Access'}
         </p>
         {access.needs_recovery && <p role="status" className="mt-2 text-sm">กดเปิดให้ควบคุมต่อเพื่อตรวจว่า helper ทำคำสั่งเดิมเสร็จแล้ว</p>}
+        {access.paused_by_input && <p role="status" className="mt-2 text-sm">พักให้เองเพราะมีคนใช้เมาส์หรือคีย์บอร์ดที่เครื่องนี้ กดเปิดให้ควบคุมต่อเมื่อพร้อม แล้วปล่อยมือจากเมาส์ภายใน 5 วินาที</p>}
         <div className="mt-4 flex flex-wrap gap-2">
           {access.supported && !access.enabled && <Button disabled={disabled} variant="primary" icon={ShieldCheck} onClick={() => setAccess('enable')}>เปิดคิวร่วม</Button>}
           {access.enabled && <>

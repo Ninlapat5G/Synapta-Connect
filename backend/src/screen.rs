@@ -3,7 +3,10 @@
 //! พิกัด: ภาพที่ส่งออกอาจถูกย่อ (max_width) — ผลลัพธ์บอก origin_x/origin_y และ scale ไว้ให้แปลงกลับ:
 //!   screen_x = origin_x + pixel_x * scale   (ใช้กับ input.* ซึ่งรับพิกัดของ virtual desktop)
 
-use crate::rpc::{Res, RpcError};
+use crate::{
+    desktop_control::{frame_diff::Area, views},
+    rpc::{Res, RpcError},
+};
 use axum::body::Body;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use image::{ExtendedColorType, ImageEncoder, RgbaImage, imageops::FilterType};
@@ -42,43 +45,131 @@ pub struct CaptureParams {
     pub quality: Option<u8>,
     /// เฉพาะ stream
     pub fps: Option<u32>,
+    /// จำภาพไว้ให้ input.* ตรวจก่อนคลิก คืน `view_id` (เฉพาะ snapshot)
+    #[serde(default)]
+    pub remember: bool,
+}
+
+/// สิ่งที่ถูกจับภาพ — ใช้จับซ้ำที่เดิม
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Target {
+    Monitor(u32),
+    Window { id: u32, pid: u32 },
 }
 
 struct Frame {
     image: RgbaImage,
     origin: (i32, i32),
     source_width: u32,
+    view_id: Option<String>,
+}
+
+/// หน้าต่างแรก (บนสุด) ที่ตรงเงื่อนไข
+pub(crate) fn find_window(p: &CaptureParams, with_minimized: bool) -> Res<Window> {
+    let title = p.window_title.as_ref().map(|t| t.to_lowercase());
+    Window::all()?
+        .into_iter()
+        .filter(|w| with_minimized || !w.is_minimized().unwrap_or(false))
+        .find(|w| {
+            p.window_id.is_none_or(|id| w.id().ok() == Some(id))
+                && p.window_pid.is_none_or(|pid| w.pid().ok() == Some(pid))
+                && title
+                    .as_ref()
+                    .is_none_or(|t| w.title().is_ok_and(|x| x.to_lowercase().contains(t)))
+        })
+        .ok_or_else(|| {
+            RpcError::invalid(if with_minimized {
+                "ไม่พบหน้าต่างที่ตรงเงื่อนไข"
+            } else {
+                "ไม่พบหน้าต่างที่ตรงเงื่อนไข (หน้าต่างที่ย่ออยู่จะไม่ถูกนับ)"
+            })
+        })
+}
+
+/// จับทั้งจอที่มีจุดนี้ (ไม่ระบุ = จอหลัก) คืน id ของจอ ตำแหน่ง และภาพ
+pub(crate) fn capture_monitor_at(point: Option<(i32, i32)>) -> Res<(u32, (i32, i32), RgbaImage)> {
+    let monitor = match point {
+        Some((x, y)) => Monitor::from_point(x, y)?,
+        None => primary_monitor()?,
+    };
+    Ok((monitor.id()?, (monitor.x()?, monitor.y()?), monitor.capture_image()?))
+}
+
+pub(crate) fn capture_monitor_by_id(id: u32) -> Res<RgbaImage> {
+    Ok(monitor_by_id(id)?.capture_image()?)
+}
+
+/// จับเฉพาะ `area` (พิกัดจอ) ของเป้าหมายเดิม — None = เป้าหมายหายไปหรือย้ายจาก `origin` แล้ว
+pub(crate) fn capture_area(target: Target, origin: (i32, i32), area: Area) -> Res<Option<RgbaImage>> {
+    let (x, y) = ((area.x - origin.0) as u32, (area.y - origin.1) as u32);
+    match target {
+        Target::Monitor(id) => {
+            let Ok(monitor) = monitor_by_id(id) else {
+                return Ok(None);
+            };
+            if (monitor.x()?, monitor.y()?) != origin {
+                return Ok(None);
+            }
+            Ok(Some(monitor.capture_region(x, y, area.width, area.height)?))
+        }
+        Target::Window { id, .. } => {
+            let wanted = CaptureParams {
+                window_id: Some(id),
+                ..Default::default()
+            };
+            let Ok(window) = find_window(&wanted, false) else {
+                return Ok(None);
+            };
+            if (window.x()?, window.y()?) != origin {
+                return Ok(None);
+            }
+            let image = window.capture_image()?;
+            if x + area.width > image.width() || y + area.height > image.height() {
+                return Ok(None);
+            }
+            Ok(Some(
+                image::imageops::crop_imm(&image, x, y, area.width, area.height).to_image(),
+            ))
+        }
+    }
+}
+
+fn monitor_by_id(id: u32) -> Res<Monitor> {
+    Monitor::all()?
+        .into_iter()
+        .find(|m| m.id().ok() == Some(id))
+        .ok_or_else(|| RpcError::invalid("ไม่พบจอที่ระบุ"))
+}
+
+fn primary_monitor() -> Res<Monitor> {
+    let mut all = Monitor::all()?;
+    let primary = all.iter().position(|m| m.is_primary().unwrap_or(false));
+    (!all.is_empty())
+        .then(|| all.swap_remove(primary.unwrap_or(0)))
+        .ok_or_else(|| RpcError::invalid("ไม่พบจอที่ระบุ"))
 }
 
 fn capture(p: &CaptureParams) -> Res<Frame> {
     let by_window = p.window_id.is_some() || p.window_pid.is_some() || p.window_title.is_some();
-    let (image, origin) = if by_window {
-        let title = p.window_title.as_ref().map(|t| t.to_lowercase());
-        let window = Window::all()?
-            .into_iter()
-            .filter(|w| !w.is_minimized().unwrap_or(false))
-            .find(|w| {
-                p.window_id.is_none_or(|id| w.id().ok() == Some(id))
-                    && p.window_pid.is_none_or(|pid| w.pid().ok() == Some(pid))
-                    && title
-                        .as_ref()
-                        .is_none_or(|t| w.title().is_ok_and(|x| x.to_lowercase().contains(t)))
-            })
-            .ok_or_else(|| RpcError::invalid("ไม่พบหน้าต่างที่ตรงเงื่อนไข (หน้าต่างที่ย่ออยู่จะไม่ถูกนับ)"))?;
-        (window.capture_image()?, (window.x()?, window.y()?))
+    let (image, origin, target) = if by_window {
+        let window = find_window(p, false)?;
+        let target = Target::Window {
+            id: window.id()?,
+            pid: window.pid()?,
+        };
+        (window.capture_image()?, (window.x()?, window.y()?), target)
     } else {
-        let monitors = Monitor::all()?;
         let monitor = match p.monitor {
-            Some(id) => monitors.into_iter().find(|m| m.id().ok() == Some(id)),
-            None => {
-                let mut all = monitors;
-                let primary = all.iter().position(|m| m.is_primary().unwrap_or(false));
-                (!all.is_empty()).then(|| all.swap_remove(primary.unwrap_or(0)))
-            }
-        }
-        .ok_or_else(|| RpcError::invalid("ไม่พบจอที่ระบุ"))?;
-        (monitor.capture_image()?, (monitor.x()?, monitor.y()?))
+            Some(id) => monitor_by_id(id)?,
+            None => primary_monitor()?,
+        };
+        (
+            monitor.capture_image()?,
+            (monitor.x()?, monitor.y()?),
+            Target::Monitor(monitor.id()?),
+        )
     };
+    let view_id = p.remember.then(|| views::remember(image.clone(), origin, target));
     let source_width = image.width();
     let image = match p.max_width {
         Some(w) if w > 0 && w < source_width => {
@@ -91,6 +182,7 @@ fn capture(p: &CaptureParams) -> Res<Frame> {
         image,
         origin,
         source_width,
+        view_id,
     })
 }
 
@@ -115,23 +207,27 @@ fn encode(img: &RgbaImage, format: Format, quality: Option<u8>) -> Res<Vec<u8>> 
 }
 
 pub async fn snapshot(p: CaptureParams) -> Res<Value> {
-    tokio::task::spawn_blocking(move || {
-        let frame = capture(&p)?;
-        let (width, height) = frame.image.dimensions();
-        let bytes = encode(&frame.image, p.format, p.quality)?;
-        let mime = match p.format {
-            Format::Webp => "image/webp",
-            Format::Png => "image/png",
-            Format::Jpeg => "image/jpeg",
-        };
-        Ok(
-            json!({"format": p.format_name(), "mime": mime, "width": width, "height": height,
-                  "origin_x": frame.origin.0, "origin_y": frame.origin.1,
-                  "scale": frame.source_width as f64 / width as f64,
-                  "data_b64": B64.encode(bytes)}),
-        )
-    })
-    .await?
+    tokio::task::spawn_blocking(move || snapshot_now(&p)).await?
+}
+
+/// จับภาพบนเธรดนี้เลย (input.* ใช้แนบภาพหลังทำงานเสร็จ)
+pub(crate) fn snapshot_now(p: &CaptureParams) -> Res<Value> {
+    let frame = capture(p)?;
+    let (width, height) = frame.image.dimensions();
+    let bytes = encode(&frame.image, p.format, p.quality)?;
+    let mime = match p.format {
+        Format::Webp => "image/webp",
+        Format::Png => "image/png",
+        Format::Jpeg => "image/jpeg",
+    };
+    let mut reply = json!({"format": p.format_name(), "mime": mime, "width": width, "height": height,
+        "origin_x": frame.origin.0, "origin_y": frame.origin.1,
+        "scale": frame.source_width as f64 / width as f64,
+        "data_b64": B64.encode(bytes)});
+    if let Some(view_id) = frame.view_id {
+        reply["view_id"] = json!(view_id);
+    }
+    Ok(reply)
 }
 
 impl CaptureParams {
@@ -172,12 +268,13 @@ pub fn mjpeg_body(
     permit: tokio::sync::OwnedSemaphorePermit,
     keep_going: impl Fn() -> bool + Send + 'static,
 ) -> Res<Body> {
-    capture(&p)?; // ลองจับหนึ่งรอบก่อน เพื่อให้เป้าหมายผิดตอบเป็น error ปกติ ไม่ใช่ stream ว่าง
     let interval = Duration::from_secs_f64(1.0 / p.fps.unwrap_or(5).clamp(1, MAX_FPS) as f64);
     let p = CaptureParams {
         max_width: p.max_width.or(Some(1280)),
+        remember: false,
         ..p
     };
+    capture(&p)?; // ลองจับหนึ่งรอบก่อน เพื่อให้เป้าหมายผิดตอบเป็น error ปกติ ไม่ใช่ stream ว่าง
     let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(2);
     tokio::task::spawn_blocking(move || {
         let _permit = permit;

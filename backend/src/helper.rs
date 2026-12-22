@@ -7,9 +7,10 @@
 
 use crate::{
     config::{Mode, Ports, panel_port, service_data_dir},
+    desktop_control::owner_watch,
     display::{self, HelperInfo},
     exec, proof, pty,
-    rpc::{Res, RpcError, parse, to_value},
+    rpc::{Res, RpcError, notification, parse, to_value},
     run_as, workspace,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -120,6 +121,10 @@ pub async fn session(port: u16, token: &str) -> anyhow::Result<()> {
     let (out, mut replies) = mpsc::channel::<String>(16);
     // terminal ที่เปิดให้ service ตายไปพร้อม connection นี้ → ปิดทั้งหมดเมื่อ session จบ
     let ptys = PtyCleanup(pty::Registry::default());
+    let takeover = out.clone();
+    owner_watch::set_listener(move || {
+        let _ = takeover.blocking_send(notification("owner.takeover", Value::Null));
+    });
     loop {
         tokio::select! {
             msg = stream.next() => match msg {
@@ -129,7 +134,14 @@ pub async fn session(port: u16, token: &str) -> anyhow::Result<()> {
                     // Complete input before accepting another request or reconnecting. The barrier
                     // acknowledges that all earlier input on this helper has drained.
                     if method.starts_with("input.") || method == "helper.input_barrier" {
-                        let reply = handle(parsed, &ptys.0, &out).await;
+                        let mut input = std::pin::pin!(handle(parsed, &ptys.0, &out));
+                        // Keep sending terminal output and the takeover notice while a long input runs.
+                        let reply = loop {
+                            tokio::select! {
+                                reply = &mut input => break reply,
+                                Some(other) = replies.recv() => sink.send(Message::Text(other.into())).await?,
+                            }
+                        };
                         sink.send(Message::Text(reply.into())).await?;
                         continue;
                     }

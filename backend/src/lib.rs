@@ -7,6 +7,7 @@ pub mod auth;
 pub mod browse;
 pub mod cli;
 pub mod config;
+mod desktop_control;
 #[cfg(windows)]
 pub mod desktop_ipc;
 pub mod discovery;
@@ -75,7 +76,11 @@ pub async fn run_until(config: Config, shutdown: impl Future<Output = ()>) -> an
     let listeners = network::Listeners::start(&app).await?;
 
     match app.config.mode {
-        Mode::Console => announce_console(&app),
+        Mode::Console => {
+            let host = app.clone();
+            desktop_control::owner_watch::set_listener(move || host.access.owner_took_over());
+            announce_console(&app);
+        }
         Mode::Portable => anyhow::bail!("launch the Portable desktop application"),
         Mode::Service => {
             // service ไม่เปิดโหมดจับคู่เอง (เจ้าของสั่งที่ panel เท่านั้น) และไม่มีใครเห็น console
