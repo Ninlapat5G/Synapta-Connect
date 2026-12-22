@@ -275,7 +275,7 @@ impl Workflow {
     fn board_view(&self, saved: &State, board: &Board, owner: bool, leader: bool) -> Value {
         let shown = if owner { PANEL_EVENTS } else { AGENT_EVENTS };
         let events = &board.events[board.events.len().saturating_sub(shown)..];
-        json!({"id":board.id, "title":board.title, "source": if owner { board.source.as_ref() } else { None },
+        json!({"id":board.id, "title":board.title, "source": board.source.as_deref().filter(|_| owner).map(display_path),
             "invite": (owner || leader).then_some(&board.invite), "lead":board.lead,
             "members":board.members.values().map(|member| json!({"id":member.id,"label":member.label})).collect::<Vec<_>>(),
             "tasks":board.tasks.values().collect::<Vec<_>>(), "events": events,

@@ -104,9 +104,9 @@ export function Workflows({ load, action, disabled, confirm, notify }) {
                   <Button variant="primary" disabled={disabled} onClick={() => manage({ action: 'review_task', board_id: board.id, task_id: task.id, revision: task.revision, accepted: true })}>รับผล</Button>
                   <Button disabled={disabled} onClick={() => manage({ action: 'review_task', board_id: board.id, task_id: task.id, revision: task.revision, accepted: false })}>ส่งกลับให้แก้</Button>
                 </div>}
-                {task.stage !== 'ready' && task.stage !== 'done' && task.stage !== 'review' && !taskJobs.some(job => active.includes(job.status?.phase)) && <Button disabled={disabled} icon={ArrowRightLeft}
+                {task.stage !== 'ready' && task.stage !== 'done' && task.stage !== 'review' && !taskJobs.some(job => active.includes(job.status?.phase)) && <div className="mt-2"><Button disabled={disabled} icon={ArrowRightLeft}
                   onClick={() => confirm({ title: 'เปิดงานให้รับใหม่', text: 'งานจะกลับเข้าคิวพร้อมไฟล์และผลเดิม', label: 'เปิดงานให้รับใหม่', danger: true,
-                    run: () => manage({ action: 'reset_task', board_id: board.id, task_id: task.id, revision: task.revision }) })}>เปิดงานให้รับใหม่</Button>}
+                    run: () => manage({ action: 'reset_task', board_id: board.id, task_id: task.id, revision: task.revision }) })}>เปิดงานให้รับใหม่</Button></div>}
               </li>;
             })}
           </ul>
@@ -122,9 +122,9 @@ export function Workflows({ load, action, disabled, confirm, notify }) {
               run: () => manage({ action: 'rotate_invite', board_id: board.id }) })}>ออกรหัสใหม่</Button>
           </div>
           {board.source && <p title={board.source} className="mt-2 flex gap-2 text-sm text-muted [overflow-wrap:anywhere]"><FolderGit2 size={16} className="shrink-0" aria-hidden="true" />{board.source}</p>}
-          <Button className="mt-3" variant="danger" icon={Trash2} disabled={disabled || running > 0}
+          <div className="mt-3"><Button variant="danger" icon={Trash2} disabled={disabled || running > 0}
             onClick={() => confirm({ title: `ลบกระดาน ${board.title}`, text: 'พื้นที่งาน ผลลัพธ์ และไฟล์ส่งมอบทั้งหมดของกระดานนี้จะถูกลบถาวร รวมถึงงานใน Git worktree ที่ยังไม่ได้ commit', label: 'ลบกระดาน', danger: true,
-              run: () => manage({ action: 'delete_board', board_id: board.id }) })}>ลบกระดาน</Button>
+              run: () => manage({ action: 'delete_board', board_id: board.id }) })}>ลบกระดาน</Button></div>
           {running > 0 && <p className="mt-1 text-sm text-muted">หยุดงานที่รันอยู่ก่อนจึงจะลบได้</p>}
         </div>}
         <form className="grid gap-3" onSubmit={async event => {
