@@ -12,7 +12,8 @@ use synapta_connect::{
 };
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, WPARAM},
+        Foundation::{HWND, LPARAM, POINT, WPARAM},
+        Graphics::Gdi::ClientToScreen,
         System::SystemInformation::GetTickCount,
         UI::{
             Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
@@ -112,6 +113,13 @@ impl TextWindow {
         std::thread::sleep(Duration::from_millis(100));
     }
 
+    /// มุมซ้ายบนของพื้นที่ข้อความ (พิกัดจอ) — ความสูงแถบชื่อต่างกันตามการขยายจอ
+    fn text_corner(&self) -> (i32, i32) {
+        let mut corner = POINT::default();
+        assert!(unsafe { ClientToScreen(self.handle(), &mut corner) }.as_bool());
+        (corner.x, corner.y)
+    }
+
     fn first_visible_line(&self) -> isize {
         unsafe { SendMessageW(self.handle(), EM_GETFIRSTVISIBLELINE, None, None) }.0
     }
@@ -203,6 +211,8 @@ async fn input_reaches_the_right_place_and_reports_what_happened() {
     assert_eq!(missing.unwrap_err().0, -32602);
     live.call("input.click", click(json!({"observe": true}))).await.unwrap();
 
+    main.set_text(""); // EDIT เปิดมาพร้อมชื่อหน้าต่างเป็นข้อความ
+
     // พิมพ์: ขึ้นบรรทัด/แท็บครั้งเดียว ไทยครบ ข้อความยาวไม่หาย
     let typed = "A\nB\tC\nสวัสดีครับ 😀 123";
     let reply = live
@@ -233,7 +243,8 @@ async fn input_reaches_the_right_place_and_reports_what_happened() {
 
     // ลาก = เลือกข้อความ แล้วพิมพ์ทับ
     main.set_text("one two three four five six seven eight nine ten eleven twelve");
-    let drag = json!({"x": 700, "y": 200, "to_x": 152, "to_y": 200, "observe": true});
+    let (left, top) = main.text_corner();
+    let drag = json!({"x": left + 560, "y": top + 8, "to_x": left + 1, "to_y": top + 8, "observe": true});
     assert_eq!(live.call("input.drag", drag).await.unwrap()["effect"], "changed");
     live.call("input.type", json!({"text": "Z"})).await.unwrap();
     assert_eq!(main.text(), "Z");
