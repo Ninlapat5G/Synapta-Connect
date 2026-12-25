@@ -255,7 +255,7 @@ fn take_seat(pre_slot: PreAuthSlot, paired: bool, slots: &Arc<Semaphore>) -> Opt
     slots.clone().try_acquire_owned().ok().map(Seat::Paired)
 }
 
-/// ให้ Windows ส่ง keepalive แล้วปิด connection ที่อีกฝั่งหายไปโดยไม่ได้ปิด (ราว 3 นาที)
+/// ให้ระบบส่ง keepalive แล้วปิด connection ที่อีกฝั่งหายไปโดยไม่ได้ปิด (ราว 3 นาที)
 ///
 /// เคยเกิดบน app01 (2026-12-05): SynaptaCode รีสตาร์ทหลังอัปเดตผ่าน Radmin VPN แล้ว FIN ไม่มาถึง
 /// connection เก่า 8 อันค้างเป็น Established ฝั่ง agent ฝั่งเดียวไม่มีวันหมด (ฝั่ง client ไม่มีแล้ว)
