@@ -259,7 +259,7 @@ fn take_seat(pre_slot: PreAuthSlot, paired: bool, slots: &Arc<Semaphore>) -> Opt
 ///
 /// เคยเกิดบน app01 (2026-12-05): SynaptaCode รีสตาร์ทหลังอัปเดตผ่าน Radmin VPN แล้ว FIN ไม่มาถึง
 /// connection เก่า 8 อันค้างเป็น Established ฝั่ง agent ฝั่งเดียวไม่มีวันหมด (ฝั่ง client ไม่มีแล้ว)
-fn detect_dead_peers(tcp: &tokio::net::TcpStream) {
+pub(crate) fn detect_dead_peers(tcp: &tokio::net::TcpStream) {
     let probe = socket2::TcpKeepalive::new()
         .with_time(Duration::from_secs(60))
         .with_interval(Duration::from_secs(10));
@@ -286,6 +286,7 @@ pub async fn serve(listener: TcpListener, config: Arc<ServerConfig>, router: Rou
             continue; // IP นี้ (หรือทั้งระบบ) มี connection ที่ยังไม่ยืนยันตัวเต็มแล้ว
         };
         detect_dead_peers(&tcp);
+        let _ = tcp.set_nodelay(true); // TLS ที่ซ้อนใน relay ส่งก้อนเล็กไปมา ต้องไม่รอรวมก้อน
         let (acceptor, router, app, slots) = (acceptor.clone(), router.clone(), app.clone(), slots.clone());
         tokio::spawn(async move {
             let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await else {
@@ -355,7 +356,10 @@ mod tests {
         let open: Vec<_> = (0..MAX_PRE_AUTH_PER_IP * 3)
             .map(|_| take_seat(limiter.try_enter(client).unwrap(), true, &slots).unwrap())
             .collect();
-        assert!(limiter.try_enter(client).is_some(), "connection ที่จับคู่แล้วต้องไม่กินเพดาน pre-auth");
+        assert!(
+            limiter.try_enter(client).is_some(),
+            "connection ที่จับคู่แล้วต้องไม่กินเพดาน pre-auth"
+        );
         assert_eq!(slots.available_permits(), MAX_CONNECTIONS - open.len());
 
         let anonymous: Vec<_> = (0..MAX_PRE_AUTH_PER_IP)

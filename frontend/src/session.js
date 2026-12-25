@@ -41,6 +41,7 @@ export function useSession(code) {
     token: token.current,
     signal,
   }), []);
+  const loadRelay = useCallback(signal => request(routes.relay, { token: token.current, signal }), []);
   const loadWorkflow = useCallback(signal => request(routes.workflow, { token: token.current, signal }), []);
 
   useEffect(() => {
@@ -166,6 +167,6 @@ export function useSession(code) {
     return run(() => serviceControl(action), 'ส่งคำสั่งให้ Windows Service แล้ว');
   }
 
-  return { ...state, service, action, serviceAction, loadPairingQr, loadWorkflow, openBrowser: () => run(openWeb, 'เปิด Web Panel แล้ว'),
+  return { ...state, service, action, serviceAction, loadPairingQr, loadRelay, loadWorkflow, openBrowser: () => run(openWeb, 'เปิด Web Panel แล้ว'),
     refresh: () => refresh.current?.(), busy, notice, setNotice };
 }

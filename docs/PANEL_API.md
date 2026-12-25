@@ -38,6 +38,16 @@ panel **ไม่เปิดเอง** — ผู้ใช้สั่ง `syn
 
 ไฟล์สำรองของ panel ฝังมาจาก `frontend/dist/` หลัง Vite build โดยมี `index.html` และ assets ที่เรียกผ่าน `/synaptaconnect/assets/` เมื่อมีอัปเดตเว็บที่ผ่านการตรวจ Agent จะเสิร์ฟแพ็กเกจนั้น ไฟล์เว็บและฟอนต์เสิร์ฟในเครื่อง
 
+### Node ในวงและการส่งต่อ (`docs/API.md` §5.1)
+
+| Endpoint | ผล |
+|---|---|
+| `GET /api/v1/local/relay` | `enabled`, `self` (`id`,`name`,`version`), `networks`, `nodes` (รูปเดียวกับ `relay.nodes`), `links`, `scanned_secs` (null = ยังไม่เคยค้น), `scanning` · เห็น node ได้แม้ปิดการส่งต่อ การเปิดหน้านี้ทำให้ตารางอัปเดตต่อ 60 วินาที |
+| `PUT /api/v1/local/relay` | `{"enabled": bool}` → ปิด = ตัดทุกช่องที่ส่งต่ออยู่ทันที ตอบรูปเดียวกับ GET |
+| `POST /api/v1/local/relay/scan` | เริ่มค้นหาทั้งวงเบื้องหลังแล้วตอบทันที ดูผลจาก `scanning` และ `nodes` ของ GET |
+
+`links` = การใช้งานตั้งแต่เปิด Agent แยกตาม client และ node: `client` (ชื่อ), `client_id`, `node`, `open` (ช่องที่เปิดอยู่), `bytes`, `last_at` (unix วินาที)
+
 ## 2. Endpoint เดิม (ไม่เปลี่ยน)
 
 `GET /api/v1/local/status` · `POST …/pairing/open` · `POST …/pairing/close` · `POST …/devices/{id}/revoke` · `POST …/kill-all`

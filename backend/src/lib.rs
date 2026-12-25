@@ -24,6 +24,7 @@ pub mod kill_tree;
 #[cfg(windows)]
 mod legacy_pty;
 pub mod local;
+pub mod neighbors;
 pub mod netif;
 pub mod network;
 pub mod open_panel;
@@ -31,6 +32,7 @@ pub mod pairing;
 mod pairing_qr;
 pub mod panel;
 pub mod panel_https;
+mod peer_hello;
 pub mod platform;
 #[cfg(windows)]
 #[path = "../../portable/src/mod.rs"]
@@ -38,6 +40,7 @@ pub mod portable;
 pub mod profile;
 pub mod proof;
 pub mod pty;
+pub mod relay;
 pub mod rpc;
 pub mod run_as;
 pub mod screen;
@@ -92,6 +95,8 @@ pub async fn run_until(config: Config, shutdown: impl Future<Output = ()>) -> an
             tokio::spawn(winsvc::migrate_firewall(app.config.data_dir.clone()));
         }
     }
+
+    tokio::spawn(relay::Relay::run(app.clone()));
 
     let control = async {
         #[cfg(windows)]

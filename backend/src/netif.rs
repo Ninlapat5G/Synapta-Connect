@@ -9,6 +9,8 @@ pub struct NetIf {
     pub ip: IpAddr,
     /// physical = LAN/Wi-Fi จริง, vpn = Tailscale/WireGuard/ZeroTier ฯลฯ, virtual = Hyper-V/Docker/VM
     pub kind: &'static str,
+    /// ความยาว prefix ของวง เช่น 24 = /24
+    pub prefix: u8,
     #[serde(skip)]
     pub broadcast: Option<Ipv4Addr>,
 }
@@ -62,6 +64,10 @@ pub fn list() -> Vec<NetIf> {
             broadcast: match &i.addr {
                 if_addrs::IfAddr::V4(v4) => v4.broadcast,
                 _ => None,
+            },
+            prefix: match &i.addr {
+                if_addrs::IfAddr::V4(v4) => u32::from(v4.netmask).count_ones() as u8,
+                _ => 0,
             },
             ip: i.ip(),
             name: i.name,

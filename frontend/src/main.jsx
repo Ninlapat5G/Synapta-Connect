@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Activity, ArrowRight, Box, CircleHelp, Download, ExternalLink, Globe, LayoutDashboard, Monitor, Moon, Network, Play, Radio, RefreshCw, Server, Settings2, ShieldCheck, Square, Sun, Undo2 } from 'lucide-react';
+import { Activity, ArrowRight, Box, CircleHelp, Download, ExternalLink, Globe, LayoutDashboard, Monitor, Moon, Network, Play, Radio, RefreshCw, Server, Settings2, ShieldCheck, Square, Sun, Undo2, Waypoints } from 'lucide-react';
 import { LazyMotion, domAnimation, useReducedMotion } from 'motion/react';
 import * as m from 'motion/react-m';
 import logo from '../assets/synapta-connect.png';
 import { desktop, panelCommand, readOpeningCode, routes } from './api';
 import { Devices, NetworkDetails, Pairing } from './devices';
+import { Nodes } from './nodes';
 import { InstallGuide, NetworkSettings, Settings } from './settings';
 import { useSession } from './session';
 import { Button, Card, Confirm, CopyButton, SectionTitle, Status, Toast } from './ui';
@@ -15,6 +16,7 @@ import './style.css';
 const pages = [
   ['overview', 'ภาพรวม', LayoutDashboard],
   ['devices', 'อุปกรณ์', Monitor],
+  ['nodes', 'Node ในวง', Waypoints],
   ['network', 'เครือข่าย', Network],
   ['updates', 'อัปเดต', Download],
   ['settings', 'ตั้งค่า', Settings2],
@@ -253,6 +255,7 @@ function App({ code }) {
           {status && update && <>
             {page === 'overview' && <Overview data={status} update={update} navigate={navigate} {...controls} />}
             {page === 'devices' && <Devices data={status} loadWorkflow={session.loadWorkflow} {...controls} />}
+            {page === 'nodes' && <Nodes load={session.loadRelay} {...controls} />}
             {page === 'network' && <NetworkSettings network={status.network} {...controls} />}
             {page === 'updates' && <Updates update={update} web={update.web} {...controls} />}
             {page === 'settings' && <Settings data={status} update={update} {...controls} />}

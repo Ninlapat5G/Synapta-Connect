@@ -78,6 +78,8 @@ fn management(app: App) -> Router<App> {
         .route("/api/v1/local/screen-input", get(screen_input).put(set_screen_input))
         .route("/api/v1/local/commands", get(commands).put(set_commands))
         .route("/api/v1/local/network", get(network_status).put(set_network))
+        .route("/api/v1/local/relay", get(relay_status).put(set_relay))
+        .route("/api/v1/local/relay/scan", post(relay_scan))
         .route("/api/v1/local/panel-reload", post(panel_reload))
         .layer(middleware::from_fn_with_state(app, token_guard))
 }
@@ -394,6 +396,26 @@ async fn agent_access(State(app): State<App>, Json(action): Json<crate::access::
     match app.access.owner(&app, action).await {
         Ok(()) => Json(app.access.panel(&app)).into_response(),
         Err(err) => error(StatusCode::CONFLICT, "agent_access", &err.message),
+    }
+}
+
+async fn relay_status(State(app): State<App>) -> Json<Value> {
+    Json(app.relay.panel(&app))
+}
+
+async fn relay_scan(State(app): State<App>) -> Json<Value> {
+    Json(app.relay.scan_for_panel(&app))
+}
+
+#[derive(Deserialize)]
+struct RelayRequest {
+    enabled: bool,
+}
+
+async fn set_relay(State(app): State<App>, Json(body): Json<RelayRequest>) -> Response {
+    match app.relay.set_enabled(&app, body.enabled) {
+        Ok(()) => Json(app.relay.panel(&app)).into_response(),
+        Err(err) => error(StatusCode::INTERNAL_SERVER_ERROR, "settings_store", &err.to_string()),
     }
 }
 

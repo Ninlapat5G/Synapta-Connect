@@ -112,7 +112,7 @@ pub async fn dispatch_run(
     let action = match method {
         "exec.run" => Some("exec"),
         "pty.open" | "pty.close" | "pty.write" | "pty.resize" => Some("terminal"),
-        "system.profile" | "system.network" => Some("inspect"),
+        "system.profile" | "system.network" | "relay.nodes" => Some("inspect"),
         "file.open_path" | "transfer.begin" | "transfer.finish" | "transfer.abort" | "transfer.stat" => Some("file"),
         "screen.snapshot" | "screen.list" => Some("screen"),
         "update.install" | "update.check" | "sdp.ota.upload" => Some("maintenance"),
@@ -134,6 +134,7 @@ pub async fn dispatch_run(
 
         "system.profile" => profile::get(parse(params)?, app.config.mode).await,
         "system.network" => to_value(netif::list()),
+        "relay.nodes" => app.relay.nodes(app, params).await,
 
         // รันด้วยบัญชีไหน (service หรือเจ้าของผ่าน helper) ตัดสินใน run_as.rs
         "exec.run" => run_as::exec(app, params).await,

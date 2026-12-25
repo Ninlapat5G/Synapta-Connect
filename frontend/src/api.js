@@ -18,6 +18,8 @@ export const routes = {
   updates: LOCAL + '/update',
   webUpdates: LOCAL + '/web-update',
   network: LOCAL + '/network',
+  relay: LOCAL + '/relay',
+  relayScan: LOCAL + '/relay/scan',
   reload: LOCAL + '/panel-reload',
   screen: LOCAL + '/screen-input',
   commands: LOCAL + '/commands',

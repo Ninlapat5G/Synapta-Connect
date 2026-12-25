@@ -31,6 +31,13 @@ pub struct ScreenInput {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RelaySettings {
+    /// เจ้าของอนุญาตให้เครื่องที่จับคู่แล้วใช้เครื่องนี้ต่อไปยัง node ในวงเดียวกัน (relay.rs)
+    pub enabled: bool,
+}
+
 /// คำสั่ง (exec / terminal) รันด้วยบัญชีไหน — ตัดสินใน run_as.rs
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -56,6 +63,7 @@ pub struct Settings {
     pub update: UpdateSettings,
     pub screen_input: ScreenInput,
     pub commands: CommandSettings,
+    pub relay: RelaySettings,
     /// บัญชี Windows ของเจ้าของเครื่อง (อ่าน local_token ได้, เป็นเจ้าของ helper)
     pub owner: Option<String>,
     pub network: NetworkSettings,
@@ -162,6 +170,7 @@ mod tests {
         let store = SettingsStore::load(&dir);
         assert!(store.get().update.auto_update);
         assert!(!store.get().screen_input.enabled);
+        assert!(!store.get().relay.enabled);
         assert!(store.get().commands.run_as_owner);
         assert!(!store.get().commands.administrator);
 

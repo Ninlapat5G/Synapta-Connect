@@ -23,6 +23,7 @@ Agent คือโปรแกรม Rust ตัวเดียว (`synapta-con
 | `PUT  /api/v1/transfers/{id}?offset=N` | อัปโหลด chunk (binary) | **ใช่** |
 | `GET  /api/v1/files?path=...` | ดาวน์โหลดไฟล์ (รองรับ `Range`) | **ใช่** |
 | `GET  /api/v1/screen/stream` | MJPEG ถ่ายทอดหน้าจอสด | **ใช่** |
+| `GET  /api/v1/relay/{node}` | WebSocket ส่งต่อไปยัง node ในวงของเครื่องนี้ (§5.1) | **ใช่** |
 | `http://127.0.0.1:52402/api/v1/local/*` | หน้าจัดการบนเครื่องปลายทางเอง (§6) | ไม่ใช้ TLS — loopback เท่านั้น |
 
 **ผู้เรียกต้องไม่ใช่เบราว์เซอร์**: ทุก request ที่มี header `Origin` ถูกปฏิเสธ (`403`) และไม่มี CORS —
@@ -109,9 +110,10 @@ client_confirm = HMAC-SHA256(key=K, "synapta-connect client" ‖ host_pubkey ‖
 | -32002 | สถานะไม่ตรง (offset ผิด, checksum ไม่ตรง, ไม่มี pty/transfer นั้น) |
 | -32003 | ทรัพยากรเต็ม (stream พร้อมกันครบ 3 อัน) |
 | -32004 | จับภาพหรือส่ง input ไม่ได้ พร้อมข้อความระบุสถานะของ helper หรือสาเหตุที่ Windows รับ input ไม่ได้ |
+| -32009 | เครื่องส่งต่อติดต่อ node ปลายทางในวงไม่ได้ (§5.1) |
 | -32006 | ไม่รู้จัก agent run ที่ส่งมา (ปิดแล้ว หรือถูกคืนที่ให้ตัวอื่น) เรียก `agent.open` ด้วย run เดิมแล้วทำต่อได้ (0.3.25+) |
 
-HTTP นอก JSON-RPC (`/transfers`, `/files`, `/screen/stream`) ตอบ `{"error":{"code","message"}}` พร้อม status 400/409/429/500 ตาม code ข้างบน
+HTTP นอก JSON-RPC (`/transfers`, `/files`, `/screen/stream`) ตอบ `{"error":{"code","message"}}` พร้อม status 400/409/429/500/502 ตาม code ข้างบน
 route ที่ต้องมีใบรับรองแต่ไม่มี → `401 client_certificate_required`
 
 ### ความสอดคล้องกับ `docs/API_SCHEMA.md` §4
@@ -135,7 +137,7 @@ route ที่ต้องมีใบรับรองแต่ไม่ม�
 |---|---|---|
 | `rpc.ping` | – | `{"pong": true}` |
 | `system.profile` | `{"include_env"?: bool}` — env ไม่ส่งโดยปริยาย; ถ้าขอ จะได้ค่าจริงเฉพาะ `PATH USERPROFILE HOME SHELL LANG OS` ที่เหลือส่งชื่อพร้อม `"***"` | ดูล่าง |
-| `system.network` | – | `[{"name","ip","kind"}]` — `kind` = `physical` \| `vpn` \| `virtual` (เดาจากชื่อ adapter ใช้แสดงผลเท่านั้น ไม่ใช้ตัดสินความเชื่อใจ) |
+| `system.network` | – | `[{"name","ip","kind","prefix"}]` — `kind` = `physical` \| `vpn` \| `virtual` (เดาจากชื่อ adapter ใช้แสดงผลเท่านั้น ไม่ใช้ตัดสินความเชื่อใจ) |
 
 `system.profile` →
 ```json
@@ -362,6 +364,36 @@ VPN ที่เพิ่งต่อทีหลังต้อง restart agen
 
 ข้อจำกัด: VPN แบบ L3 (Tailscale, WireGuard, Radmin) **ไม่ส่งต่อ multicast/broadcast** — ข้าม VPN ต้องรู้ IP ของ VPN ก่อน
 (เจ้าของดูได้จาก console ของ agent หรือ `/api/v1/local/status`) แล้วใช้ probe/Direct IP · ใช้ชนิดเครือข่ายเลือกเส้นทางที่เร็ว ไม่ใช่เกณฑ์ความไว้ใจ (ยืนยันตัวด้วย mTLS เหมือนกันทุกเส้น)
+
+### 5.1 ส่งต่อไปยัง node ในวงเดียวกัน (`backend/src/relay.rs`, `neighbors.rs`)
+
+ใช้ติดต่อเครื่องที่ client ต่อเองไม่ถึง (เช่น ไม่ได้ลง Tailscale) ผ่าน Connect เครื่องนี้ที่อยู่วงเดียวกับมัน
+
+```
+client ──mTLS──▶ Connect ที่ส่งต่อ ──TCP ในวง LAN──▶ Connect ปลายทาง (52401) หรือบอร์ด SDP (52410)
+```
+
+- **ปิดเป็นค่าเริ่มต้น** เจ้าของเปิดที่หน้า "Node ในวง" ของ panel · Portable ส่งต่อไม่ได้ · ปิดสวิตช์ ยกเลิกสิทธิ์ client หรือ kill-all = ช่องที่เปิดอยู่ถูกตัดทันที
+- ต่อได้เฉพาะ node ในตาราง คือเครื่องที่ตอบ protocol ของเราในวงที่เครื่องนี้ต่ออยู่โดยตรง client ระบุได้แค่ **ID ของ node** ไม่ใช่ IP หรือพอร์ต · ไม่รวมวงของ VPN · ส่งต่อทอดเดียว
+- เครื่องส่งต่อเห็นแค่ byte: client ทำ TLS 1.3 + mTLS กับ Connect ปลายทาง **ข้างใน**ช่องนี้ และต้องจับคู่กับปลายทางเองเหมือนต่อตรง ส่วนบอร์ด SDP ใช้ HMAC เดิม (ไฟล์เฟิร์มแวร์ไม่ได้เข้ารหัส เหมือนตอนอยู่วงเดียวกัน)
+
+**`relay.nodes`** `{"sdp_ids"?: [ID บอร์ดที่จับคู่ไว้ ไม่เกิน 64], "refresh"?: bool}` →
+
+```json
+{"enabled": true,
+ "networks": [{"network": "192.168.1.0/24", "interface": "Wi-Fi", "address": "192.168.1.55", "kind": "physical"}],
+ "nodes": [{"id": "SHA256:…", "kind": "connect", "name": "PC", "version": "0.3.26", "address": "192.168.1.83", "port": 52401,
+            "network": "192.168.1.0/24", "interface": "Wi-Fi", "up": true, "last_seen_secs": 3, "pairing_mode": false, "portable": false},
+           {"id": "7d43eae7f7a29fb5", "kind": "sdp", "project": "bench", "paired": true, "…": "…"}]}
+```
+
+- `id` = fingerprint ของ host key (Connect) หรือ device ID (SDP) · ปิดการส่งต่ออยู่ = `enabled:false` และรายการว่าง
+- `up` = ตอบภายใน 45 วินาที · เงียบครบ 10 นาทีถูกลบ · ถาม node ที่รู้จักทุก 15 วินาที และไล่ทั้งวง (ไม่เกิน /22) ทุก 2 นาที
+- บอร์ดที่จับคู่แล้วตอบเฉพาะคำถามที่ระบุ ID จึงต้องส่ง `sdp_ids` มา (จำไว้ 1 ชั่วโมง) · `refresh:true` หรือ ID ใหม่ = ค้นหาก่อนตอบ ใช้เวลาหลายวินาที
+- agent ที่ไม่มีความสามารถนี้ตอบ `-32601`
+
+**`GET /api/v1/relay/{node}`** (WebSocket, `node` = `id` จากตาราง) หนึ่ง WebSocket = หนึ่ง TCP ข้อมูลทั้งสองทางเป็น binary frame เครื่องส่งต่อ ping ทุก 30 วินาที
+ต่อถึงปลายทางก่อนจึงตอบ `101` ไม่สำเร็จ = `400` (ปิดการส่งต่ออยู่ หรือ ID ผิดรูป) · `429` (ครบ 64 ช่อง) · `502` (ไม่พบหรือต่อ node ไม่ได้ หลังค้นหาซ้ำแล้วหนึ่งรอบ)
 
 ### Synapta Connect Portable
 

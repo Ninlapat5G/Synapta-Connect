@@ -89,8 +89,8 @@ fn allowed(method: &str, path: &str) -> bool {
         return false;
     };
     match (method, path) {
-        ("GET", "health" | "status" | "update" | "web-update" | "network" | "screen-input" | "workflow")
-        | ("PUT", "update/settings" | "screen-input" | "network" | "commands")
+        ("GET", "health" | "status" | "update" | "web-update" | "network" | "relay" | "screen-input" | "workflow")
+        | ("PUT", "update/settings" | "screen-input" | "network" | "commands" | "relay")
         | (
             "POST",
             "pairing/open"
@@ -99,6 +99,7 @@ fn allowed(method: &str, path: &str) -> bool {
             | "kill-all"
             | "agent-access"
             | "workflow"
+            | "relay/scan"
             | "update/check"
             | "update/apply"
             | "update/retry"
@@ -334,6 +335,10 @@ mod tests {
         assert!(allowed("POST", "/api/v1/local/devices/sc-a123/revoke"));
         assert!(allowed("PUT", "/api/v1/local/commands"));
         assert!(!allowed("POST", "/api/v1/local/commands"));
+        assert!(allowed("GET", "/api/v1/local/relay"));
+        assert!(allowed("PUT", "/api/v1/local/relay"));
+        assert!(allowed("POST", "/api/v1/local/relay/scan"));
+        assert!(!allowed("POST", "/api/v1/local/relay"));
         assert!(!allowed("POST", "/api/v1/local/devices/../revoke"));
         assert!(!allowed("GET", "/api/v1/local/status?extra=1"));
         assert!(!allowed("POST", "/v1/terminal.exec"));

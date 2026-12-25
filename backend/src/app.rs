@@ -40,6 +40,7 @@ pub struct AppState {
     pub display: Display,
     pub panel: PanelSessions,
     pub network: Network,
+    pub relay: crate::relay::Relay,
     pub web_updates: Arc<WebUpdater>,
     pub(crate) sdp_ota: crate::sdp_ota::Ota,
 }
@@ -103,7 +104,13 @@ impl AppState {
         {
             workflow.share_with(&owner)?;
         }
+        let host = if portable {
+            HostIdentity::ephemeral()?
+        } else {
+            HostIdentity::load_or_create(&config.data_dir)?
+        };
         Ok(Arc::new(AppState {
+            relay: crate::relay::Relay::new(host.fingerprint()),
             access: crate::access::Access::load(&config.data_dir, config.mode)?,
             workflow: Arc::new(workflow),
             started: Instant::now(),
@@ -119,11 +126,7 @@ impl AppState {
             } else {
                 load_or_create_node_id(&config.data_dir)?
             },
-            host: if portable {
-                HostIdentity::ephemeral()?
-            } else {
-                HostIdentity::load_or_create(&config.data_dir)?
-            },
+            host,
             auth: if portable {
                 Auth::ephemeral()
             } else {

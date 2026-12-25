@@ -2,15 +2,19 @@
 //!
 //!   ไม่ต้องมีใบรับรอง client: GET /api/v1/hello, POST /api/v1/auth/spake2-handshake
 //!   ต้องมีใบรับรอง client ที่อยู่ใน allowlist (mTLS): POST /api/v1/rpc, GET /api/v1/ws,
-//!       PUT /api/v1/transfers/{id}, GET /api/v1/files, GET /api/v1/screen/stream
+//!       PUT /api/v1/transfers/{id}, GET /api/v1/files, GET /api/v1/screen/stream,
+//!       GET /api/v1/relay/{node}
 //!   เฉพาะเครื่องนี้เอง (พอร์ต loopback แยก): ดู local.rs
 
 use crate::{
     api::{Ctx, WsCtx},
     app::App,
     config::Mode,
-    file_access, pairing, pty,
-    rpc::{self, BUSY, CONFLICT, INVALID_PARAMS, METHOD_NOT_FOUND, NOT_AVAILABLE, Request as RpcRequest, RpcError},
+    file_access, pairing, pty, relay,
+    rpc::{
+        self, BUSY, CONFLICT, INVALID_PARAMS, METHOD_NOT_FOUND, NOT_AVAILABLE, Request as RpcRequest, RpcError,
+        UNREACHABLE,
+    },
     screen,
     tls::ClientIdentity,
     transfer,
@@ -56,6 +60,7 @@ impl IntoResponse for RpcError {
             METHOD_NOT_FOUND => StatusCode::NOT_FOUND,
             CONFLICT => StatusCode::CONFLICT,
             BUSY => StatusCode::TOO_MANY_REQUESTS,
+            UNREACHABLE => StatusCode::BAD_GATEWAY,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, Json(json!({"error": self}))).into_response()
@@ -74,6 +79,7 @@ pub fn router(app: App) -> Router {
         )
         .route("/api/v1/files", get(download))
         .route("/api/v1/screen/stream", get(screen_stream))
+        .route("/api/v1/relay/{node}", get(relay_upgrade))
         .layer(middleware::from_fn_with_state(app.clone(), require_client));
 
     Router::new()
@@ -183,6 +189,19 @@ async fn portable_upgrade(
     }
     ws.max_message_size(1024)
         .on_upgrade(move |socket| portable_session(app, device, socket))
+}
+
+/// ช่องส่งต่อไปยัง node ในวงของเครื่องนี้ (relay.rs) — หนึ่ง WebSocket = หนึ่ง TCP ข้อมูลเป็น binary frame
+async fn relay_upgrade(
+    State(app): State<App>,
+    Extension(Verified(device)): Extension<Verified>,
+    Path(node): Path<String>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, RpcError> {
+    let tunnel = app.relay.open(&app, &device, &node).await?;
+    Ok(ws
+        .max_message_size(1024 * 1024)
+        .on_upgrade(move |socket| relay::pipe(app, device, tunnel, socket)))
 }
 
 struct PortableSession {

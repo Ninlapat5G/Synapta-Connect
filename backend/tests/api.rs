@@ -1786,3 +1786,161 @@ async fn sdp_ota_live_board_upload_is_verified_after_reboot() {
     );
     std::fs::remove_file(config).ok();
 }
+
+// ---------- ส่งต่อไปยัง node ในวงเดียวกัน (relay.rs) ----------
+
+type Wss = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
+
+async fn set_relay(a: &Agent, enabled: bool) -> Value {
+    reqwest::Client::new()
+        .put(format!("{}/api/v1/local/relay", a.local_base))
+        .header("x-synapta-local", &a.app.local_token)
+        .json(&json!({"enabled": enabled}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// จดว่า `relay` ได้ยิน `target` ในวง loopback (เทสต์ไม่พึ่งการค้นหาในวงจริง)
+fn hears(relay: &Agent, target: &Agent) -> String {
+    let segment = synapta_connect::neighbors::Segment::new("loopback", [127, 0, 0, 1].into(), 8, "physical");
+    let id = target.app.host.fingerprint();
+    let beacon = json!({"protocol": "synapta-connect/v1", "host_pubkey_fingerprint": id, "port": target.port});
+    let from = SocketAddr::from(([127, 0, 0, 1], 52400));
+    relay
+        .app
+        .relay
+        .neighbors
+        .hear(&segment, from, beacon.to_string().as_bytes());
+    id
+}
+
+/// status ที่ relay ตอบเมื่อเปิดช่องไม่ได้
+async fn refused(relay: &Agent, node: &str) -> u16 {
+    relay
+        .authed()
+        .get(relay.url(&format!("/api/v1/relay/{node}")))
+        .header("connection", "upgrade")
+        .header("upgrade", "websocket")
+        .header("sec-websocket-version", "13")
+        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// ทำให้ช่อง WebSocket ใช้เป็น stream ธรรมดาได้ เพื่อทำ TLS กับปลายทางข้างใน
+fn as_stream(mut ws: Wss) -> tokio::io::DuplexStream {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (near, mut far) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        let mut buffer = vec![0u8; 16 * 1024];
+        loop {
+            tokio::select! {
+                read = far.read(&mut buffer) => match read {
+                    Ok(length) if length > 0 => {
+                        if ws.send(Message::Binary(buffer[..length].to_vec().into())).await.is_err() { break }
+                    }
+                    _ => break,
+                },
+                message = ws.next() => match message {
+                    Some(Ok(Message::Binary(data))) => {
+                        if far.write_all(&data).await.is_err() { break }
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    _ => break,
+                },
+            }
+        }
+    });
+    near
+}
+
+/// TLS กับ `target` ข้างในช่องของ `relay` โดยปักหมุดกุญแจของ `target` และใช้ใบรับรองที่จับคู่กับ `target`
+async fn tls_through(relay: &Agent, target: &Agent) -> tokio_rustls::client::TlsStream<tokio::io::DuplexStream> {
+    let ws = relay
+        .ws_at(&format!("/api/v1/relay/{}", target.app.host.fingerprint()))
+        .await;
+    let config = client_config(target.app.host.public_key, Some(&target.me));
+    tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("synapta-connect").unwrap(), as_stream(ws))
+        .await
+        .unwrap()
+}
+
+async fn ping_over(stream: &mut tokio_rustls::client::TlsStream<tokio::io::DuplexStream>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"rpc.ping"}"#;
+    let request = format!(
+        "POST /api/v1/rpc HTTP/1.1\r\nhost: node\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut buffer = vec![0u8; 4096];
+    let length = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buffer))
+        .await
+        .unwrap()
+        .unwrap();
+    String::from_utf8_lossy(&buffer[..length]).into_owned()
+}
+
+async fn assert_closed(mut stream: tokio_rustls::client::TlsStream<tokio::io::DuplexStream>) {
+    use tokio::io::AsyncReadExt;
+    let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut [0u8; 64]))
+        .await
+        .expect("ช่องต้องถูกตัด");
+    assert!(!matches!(read, Ok(length) if length > 0));
+}
+
+#[tokio::test]
+async fn relay_carries_a_pinned_session_to_a_neighbor_only_while_the_owner_allows_it() {
+    let (relay, target) = (start_paired().await, start_paired().await);
+    let id = hears(&relay, &target);
+
+    let hidden = relay.call("relay.nodes", json!({})).await;
+    assert_eq!(hidden, json!({"enabled": false, "networks": [], "nodes": []}));
+    assert_eq!(refused(&relay, &id).await, 400, "ปิดไว้เป็นค่าเริ่มต้น");
+
+    assert_eq!(set_relay(&relay, true).await["enabled"], true);
+    let seen = relay.call("relay.nodes", json!({})).await;
+    let node = seen["nodes"].as_array().unwrap().iter().find(|node| node["id"] == *id);
+    let node = node.expect("ต้องเห็น target ในตาราง");
+    assert_eq!((&node["kind"], &node["up"]), (&json!("connect"), &json!(true)));
+    assert_eq!(node["name"], "test", "ชื่ออ่านจาก hello หลังตรวจกุญแจ");
+
+    let mut stream = tls_through(&relay, &target).await;
+    let reply = ping_over(&mut stream).await;
+    assert!(reply.contains(r#""pong":true"#), "{reply}");
+    let panel = relay.app.relay.panel(&relay.app);
+    assert_eq!(panel["links"][0]["client"], "test-client");
+    assert_eq!(panel["links"][0]["open"], 1);
+
+    set_relay(&relay, false).await;
+    assert_closed(stream).await;
+    assert_eq!(refused(&relay, &id).await, 400);
+}
+
+#[tokio::test]
+async fn relay_refuses_unknown_nodes_and_closes_when_the_client_is_revoked() {
+    let (relay, target) = (start_paired().await, start_paired().await);
+    let id = hears(&relay, &target);
+    set_relay(&relay, true).await;
+
+    assert_eq!(refused(&relay, &format!("SHA256:{}", "0".repeat(64))).await, 502);
+    assert_eq!(refused(&relay, "127.0.0.1:22").await, 400, "เลือกที่อยู่เองไม่ได้");
+    let stranger = relay.http(None).get(relay.url(&format!("/api/v1/relay/{id}")));
+    assert_eq!(stranger.send().await.unwrap().status(), 401);
+
+    let mut stream = tls_through(&relay, &target).await;
+    assert!(ping_over(&mut stream).await.contains("pong"));
+    let client = relay.app.auth.list()[0].id.clone();
+    assert!(relay.app.auth.revoke(&client));
+    assert_closed(stream).await;
+}
