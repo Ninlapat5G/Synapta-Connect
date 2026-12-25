@@ -100,8 +100,9 @@ export function Nodes({ load, action, disabled }) {
       try {
         const next = await load(controller.signal);
         if (!controller.signal.aborted) { setRelay(next); setFailed(false); }
-      } catch {
-        if (!controller.signal.aborted) setFailed(true);
+      } catch (error) {
+        // เว็บอัปเดตแยกจาก Agent ได้ จึงอาจเปิดกับ Agent ที่ยังไม่มีหน้านี้
+        if (!controller.signal.aborted) setFailed(error.status === 404 ? 'old' : 'retry');
       } finally { running = false; }
     }
     refresh();
@@ -115,6 +116,9 @@ export function Nodes({ load, action, disabled }) {
     if (next?.nodes) setRelay(next);
   }
 
+  if (failed === 'old') {
+    return <p role="status" className="text-muted">ใช้หน้านี้ได้เมื่ออัปเดต Agent เป็น 0.3.27 ขึ้นไป</p>;
+  }
   if (!relay) {
     return <p role="status" className="text-muted">{failed ? 'อ่านรายการ Node ไม่ได้ กำลังลองใหม่' : 'กำลังโหลดรายการ Node'}</p>;
   }
